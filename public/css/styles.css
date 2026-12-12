@@ -26,6 +26,9 @@
 html, body {
   margin: 0;
   padding: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
   background: var(--bg);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -2497,5 +2500,58 @@ body.modal-open .week-timetable-wrapper {
   .header-actions .btn-sm {
     min-width: 34px;
     padding: 0 7px;
+  }
+}
+
+/* Chống tràn ngang toàn trang & chống tự phóng to khi bấm ô nhập trên điện thoại */
+.app-view,
+.schedule-container,
+.app-header {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.schedule-container > *,
+.week-timetable-wrapper,
+.month-view-card,
+.stats-view-card {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 767px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+
+  .app-header {
+    width: 100%;
+  }
+
+  .header-left {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .header-actions {
+    flex-shrink: 0;
+  }
+
+  .schedule-toolbar {
+    padding: 8px;
+  }
+
+  .period-label {
+    min-width: 0;
+    font-size: 13.5px;
+  }
+
+  .week-timetable-wrapper {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: auto;
   }
 }
