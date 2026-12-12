@@ -29,6 +29,8 @@ import { isTimeOverlap, timeToMinutes } from './timezone.js';
 let app = null;
 let auth = null;
 let db = null;
+let registrationInProgress = false;
+let authListenerCallback = null;
 
 export function initFirebase() {
   if (!isFirebaseConfigured()) {
@@ -43,14 +45,17 @@ export function initFirebase() {
 }
 
 export function subscribeAuth(callback) {
+  authListenerCallback = callback;
   if (!auth) return () => {};
   return onAuthStateChanged(auth, async (firebaseUser) => {
+    if (registrationInProgress) return;
     if (!firebaseUser) {
       callback(null);
       return;
     }
     try {
-      const userSnap = await getDoc(doc(db, 'users', firebaseUser.uid));
+      const userRef = doc(db, 'users', firebaseUser.uid);
+      const userSnap = await getDoc(userRef);
       if (!userSnap.exists()) {
         callback({
           uid: firebaseUser.uid,
@@ -78,6 +83,56 @@ export function subscribeAuth(callback) {
 
 export async function loginWithEmail(email, password) {
   return signInWithEmailAndPassword(auth, email.trim(), password);
+}
+
+/**
+ * Thành viên tự đăng ký tài khoản mới (mỗi email chỉ 1 tài khoản, mặc định role = 'member').
+ */
+export async function registerWithEmail({ name, email, password, color }) {
+  const cleanName = (name || '').trim();
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (!cleanName) throw new Error('Vui lòng nhập họ tên.');
+  if (!cleanEmail) throw new Error('Vui lòng nhập email.');
+  if (!password || password.length < 6) {
+    throw new Error('Mật khẩu phải có ít nhất 6 ký tự.');
+  }
+
+  registrationInProgress = true;
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+    const profile = {
+      name: cleanName,
+      email: cleanEmail,
+      role: 'member',
+      color: color || '#db2777',
+      avatarUrl: '',
+      active: true,
+      createdAt: serverTimestamp()
+    };
+    await setDoc(doc(db, 'users', cred.user.uid), profile);
+    registrationInProgress = false;
+
+    if (authListenerCallback) {
+      authListenerCallback({
+        uid: cred.user.uid,
+        email: cleanEmail,
+        name: cleanName,
+        role: 'member',
+        color: profile.color,
+        avatarUrl: '',
+        active: true
+      });
+    }
+    return cred.user;
+  } catch (err) {
+    registrationInProgress = false;
+    if (auth.currentUser && err?.code !== 'auth/email-already-in-use') {
+      try {
+        await signOut(auth);
+      } catch (_) {}
+    }
+    throw err;
+  }
 }
 
 export async function logoutUser() {

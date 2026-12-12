@@ -25,7 +25,15 @@ service cloud.firestore {
     // Hồ sơ thành viên nhóm
     match /users/{userId} {
       allow read: if isSignedIn() && (request.auth.uid == userId || isActiveUser());
-      allow create: if isLeader();
+      allow create: if isLeader()
+        || (
+          isSignedIn()
+          && request.auth.uid == userId
+          && request.resource.data.role == 'member'
+          && request.resource.data.active == true
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+        );
       allow update: if isLeader()
         || (
           isActiveUser()

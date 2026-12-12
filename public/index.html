@@ -10,11 +10,12 @@
   <link rel="manifest" href="manifest.json" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="apple-mobile-web-app-title" content="Lịch Makeup" />
+  <meta name="apple-mobile-web-app-title" content="Lịch Nhóm" />
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/svg+xml" href="icons/favicon.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
 
-  <title>Lịch Makeup Nhóm</title>
+  <title>Lịch Nhóm</title>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" />
   <link rel="stylesheet" href="css/styles.css" />
 </head>
@@ -28,20 +29,27 @@
   <!-- Màn hình tải ban đầu -->
   <div id="loading-view" class="loading-view">
     <div class="spinner"></div>
-    <p>Đang tải Lịch Makeup...</p>
+    <p>Đang tải Lịch Nhóm...</p>
   </div>
 
   <!-- Màn hình đăng nhập -->
   <main id="login-view" class="login-view hidden">
     <div class="login-card">
-      <div class="login-logo" aria-hidden="true">💄</div>
-      <h1>Lịch Makeup Nhóm</h1>
-      <p class="login-subtitle">Đăng nhập bằng tài khoản do Trưởng nhóm cấp</p>
+      <div class="login-logo" aria-hidden="true">
+        <span class="material-symbols-outlined login-lock-icon">lock</span>
+      </div>
+      <h1>Lịch Nhóm</h1>
+      <p class="login-subtitle">Lịch làm việc chung theo thời gian thực</p>
+
+      <div class="view-switch auth-tabs" role="group" aria-label="Đăng nhập hoặc Đăng ký">
+        <button id="btn-auth-tab-login" type="button" class="view-switch-btn active">Đăng nhập</button>
+        <button id="btn-auth-tab-register" type="button" class="view-switch-btn">Đăng ký</button>
+      </div>
 
       <form id="login-form" class="form-stack">
         <div class="form-group">
           <label for="login-email">Email</label>
-          <input id="login-email" type="email" inputmode="email" autocomplete="email" required placeholder="ten@nhommakeup.vn" />
+          <input id="login-email" type="email" inputmode="email" autocomplete="email" required placeholder="ten@nhom.vn" />
         </div>
         <div class="form-group">
           <label for="login-password">Mật khẩu</label>
@@ -59,6 +67,43 @@
         <p id="login-error" class="form-error hidden"></p>
         <button id="login-submit" type="submit" class="btn btn-primary btn-full">Đăng nhập</button>
       </form>
+
+      <form id="register-form" class="form-stack hidden">
+        <div class="form-row">
+          <div class="form-group">
+            <label for="reg-name">Họ tên hiển thị</label>
+            <input id="reg-name" type="text" required placeholder="VD: Ngọc Anh" />
+          </div>
+          <div class="form-group">
+            <label for="reg-color">Màu lịch</label>
+            <input id="reg-color" type="color" value="#db2777" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="reg-email">Email (mỗi email 1 tài khoản)</label>
+          <input id="reg-email" type="email" inputmode="email" autocomplete="email" required placeholder="ngocanh@gmail.com" />
+        </div>
+        <div class="form-group">
+          <label for="reg-password">Mật khẩu (≥ 6 ký tự)</label>
+          <div class="password-field">
+            <input id="reg-password" type="password" minlength="6" autocomplete="new-password" required placeholder="Tối thiểu 6 ký tự" />
+            <button type="button" class="toggle-pw-btn" data-toggle-pw="reg-password" aria-label="Hiện/ẩn mật khẩu">
+              <span class="material-symbols-outlined">visibility</span>
+            </button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="reg-password-confirm">Nhập lại mật khẩu</label>
+          <div class="password-field">
+            <input id="reg-password-confirm" type="password" minlength="6" autocomplete="new-password" required placeholder="Nhập lại mật khẩu" />
+            <button type="button" class="toggle-pw-btn" data-toggle-pw="reg-password-confirm" aria-label="Hiện/ẩn mật khẩu">
+              <span class="material-symbols-outlined">visibility</span>
+            </button>
+          </div>
+        </div>
+        <p id="register-error" class="form-error hidden"></p>
+        <button id="register-submit" type="submit" class="btn btn-primary btn-full">Tạo tài khoản</button>
+      </form>
     </div>
   </main>
 
@@ -66,9 +111,11 @@
   <div id="app-view" class="app-view hidden">
     <header class="app-header">
       <div class="header-left">
-        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="brand-badge" aria-hidden="true">
+          <span class="material-symbols-outlined">calendar_month</span>
+        </span>
         <div>
-          <h1 class="app-title">Lịch Makeup</h1>
+          <h1 class="app-title">Lịch Nhóm</h1>
           <div id="current-user-info" class="user-subtitle"></div>
         </div>
       </div>
@@ -129,9 +176,11 @@
       <button id="week-hint-banner" type="button" class="week-hint-banner hidden"></button>
 
       <!-- Giao diện chính: Bảng thời khoá biểu tuần (Sáng / Chiều / Tối + T2..CN) -->
-      <section id="week-timetable-view" class="week-timetable-wrapper" aria-label="Thời khoá biểu tuần">
-        <div id="week-timetable" class="week-timetable"></div>
-      </section>
+      <div id="week-stage" class="week-stage">
+        <section id="week-timetable-view" class="week-timetable-wrapper" aria-label="Thời khoá biểu tuần">
+          <div id="week-timetable" class="week-timetable"></div>
+        </section>
+      </div>
 
       <!-- Giao diện lịch tháng (khi bấm chuyển sang Tháng) -->
       <section id="month-view" class="month-view-card hidden" aria-label="Lịch tháng">

@@ -6,6 +6,7 @@ import {
   initFirebase,
   loginWithEmail,
   logoutUser,
+  registerWithEmail,
   subscribeAppointmentsRange,
   subscribeAuth,
   subscribeUsers,
@@ -16,7 +17,7 @@ import {
 
 const SAVED_LOGIN_KEY = 'makeup_saved_login';
 const THEME_PREF_KEY = 'makeup_theme';
-import { initHolidayDecorations, syncHolidayForDates } from './holidays.js';
+import { clearHolidayDecorations, initHolidayDecorations, syncHolidayForDates } from './holidays.js';
 import { addDays, getCurrentYearMonthVN, getGridDateRange, getTodayVN, getWeekDays } from './timezone.js';
 import {
   closeModal,
@@ -384,7 +385,7 @@ function bindEvents() {
     installBtn.classList.add('hidden');
     installPromptBtn.classList.add('hidden');
     closeModal('install-modal');
-    showToast('Đã cài đặt Lịch Makeup lên màn hình chính!', 'success');
+    showToast('Đã cài đặt Lịch Nhóm lên màn hình chính!', 'success');
   });
 
   const triggerNativeInstall = async () => {
@@ -466,6 +467,63 @@ function bindEvents() {
     // Bỏ qua nếu localStorage bị lỗi
   }
 
+  // Chuyển tab Đăng nhập / Đăng ký
+  const switchAuthTab = (tab) => {
+    const isLogin = tab === 'login';
+    document.getElementById('btn-auth-tab-login').classList.toggle('active', isLogin);
+    document.getElementById('btn-auth-tab-register').classList.toggle('active', !isLogin);
+    document.getElementById('login-form').classList.toggle('hidden', !isLogin);
+    document.getElementById('register-form').classList.toggle('hidden', isLogin);
+    document.getElementById('login-error').classList.add('hidden');
+    document.getElementById('register-error').classList.add('hidden');
+  };
+
+  document.getElementById('btn-auth-tab-login').addEventListener('click', () => switchAuthTab('login'));
+  document.getElementById('btn-auth-tab-register').addEventListener('click', () => switchAuthTab('register'));
+
+  // Đăng ký tài khoản mới (mỗi email 1 tài khoản)
+  document.getElementById('register-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('register-error');
+    const submitBtn = document.getElementById('register-submit');
+    errEl.classList.add('hidden');
+
+    const name = document.getElementById('reg-name').value;
+    const color = document.getElementById('reg-color').value;
+    const email = document.getElementById('reg-email').value;
+    const password = document.getElementById('reg-password').value;
+    const confirm = document.getElementById('reg-password-confirm').value;
+
+    if (password !== confirm) {
+      errEl.textContent = 'Mật khẩu nhập lại không khớp.';
+      errEl.classList.remove('hidden');
+      return;
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Đang tạo tài khoản...';
+
+    try {
+      await registerWithEmail({ name, email, password, color });
+      document.getElementById('register-form').reset();
+      showToast('Đăng ký thành công!', 'success');
+    } catch (err) {
+      if (err.code === 'auth/email-already-in-use') {
+        errEl.textContent = 'Email này đã được đăng ký tài khoản rồi.';
+      } else if (err.code === 'auth/invalid-email') {
+        errEl.textContent = 'Địa chỉ email không hợp lệ.';
+      } else if (err.code === 'auth/weak-password') {
+        errEl.textContent = 'Mật khẩu quá yếu (tối thiểu 6 ký tự).';
+      } else {
+        errEl.textContent = err.message || 'Không thể đăng ký tài khoản.';
+      }
+      errEl.classList.remove('hidden');
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Tạo tài khoản';
+    }
+  });
+
   // Đăng nhập
   document.getElementById('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -546,7 +604,7 @@ function bindEvents() {
   function runConnectedTransition(direction, updateFn) {
     const targetId =
       state.viewMode === 'week'
-        ? 'week-timetable'
+        ? 'week-timetable-view'
         : state.viewMode === 'month'
           ? 'calendar-grid'
           : 'stats-view';
@@ -561,21 +619,24 @@ function bindEvents() {
 
     parent.querySelectorAll('.anim-ghost').forEach((g) => g.remove());
 
+    const prevScrollLeft = el.scrollLeft;
+    const prevScrollTop = el.scrollTop;
     const ghost = el.cloneNode(true);
     ghost.removeAttribute('id');
     ghost.classList.remove('anim-slide-next', 'anim-slide-prev');
     ghost.classList.add('anim-ghost', direction === 'prev' ? 'anim-ghost-out-right' : 'anim-ghost-out-left');
     ghost.style.top = `${el.offsetTop}px`;
-    ghost.style.left = `${-parent.scrollLeft}px`;
-    ghost.style.width = `${el.offsetWidth}px`;
-    ghost.style.height = `${el.offsetHeight}px`;
-    if (getComputedStyle(parent).position === 'static') {
-      parent.style.position = 'relative';
-    }
+    ghost.style.left = '0';
+    ghost.style.width = `${el.clientWidth}px`;
+    ghost.style.height = `${el.clientHeight}px`;
+    ghost.style.overflow = 'hidden';
 
     updateFn();
 
     parent.appendChild(ghost);
+    ghost.scrollLeft = prevScrollLeft;
+    ghost.scrollTop = prevScrollTop;
+
     const inCls = direction === 'prev' ? 'anim-slide-prev' : 'anim-slide-next';
     el.classList.remove('anim-slide-next', 'anim-slide-prev');
     void el.offsetWidth;
@@ -1056,7 +1117,6 @@ function bindEvents() {
 function bootstrap() {
   registerServiceWorker();
   bindEvents();
-  initHolidayDecorations();
 
   const ok = initFirebase();
   if (!ok) {
@@ -1068,16 +1128,20 @@ function bootstrap() {
   subscribeAuth(async (user) => {
     if (!user) {
       clearSubscriptions();
+      clearHolidayDecorations();
       state.currentUser = null;
       showScreen('login');
       return;
     }
 
     if (user.missingProfile) {
-      showToast(
-        `Chưa tìm thấy hồ sơ tại users/${user.uid} trong Firestore. Kiểm tra lại Document ID hoặc tên collection "users".`,
-        'error'
-      );
+      const errEl = document.getElementById('login-error');
+      const msg = 'Tài khoản chưa được đăng ký hồ sơ. Vui lòng chuyển sang tab Đăng ký.';
+      if (errEl) {
+        errEl.textContent = msg;
+        errEl.classList.remove('hidden');
+      }
+      showToast(msg, 'error');
       await logoutUser();
       return;
     }
@@ -1101,6 +1165,7 @@ function bootstrap() {
 
     state.currentUser = user;
     showScreen('app');
+    initHolidayDecorations();
     startRealtimeData();
   });
 }

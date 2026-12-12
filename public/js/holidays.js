@@ -477,8 +477,12 @@ function stopCanvasParticles() {
   if (existing) existing.remove();
 }
 
-function clearHolidayDecorations() {
+export function clearHolidayDecorations() {
   activeHolidayId = null;
+  if (midnightTimer) {
+    clearInterval(midnightTimer);
+    midnightTimer = null;
+  }
   const garland = document.getElementById('holiday-garland');
   if (garland) garland.remove();
   stopCanvasParticles();
