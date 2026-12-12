@@ -15,6 +15,7 @@ import {
 } from './firebase-service.js';
 
 const SAVED_LOGIN_KEY = 'makeup_saved_login';
+const THEME_PREF_KEY = 'makeup_theme';
 import { initHolidayDecorations, syncHolidayForDates } from './holidays.js';
 import { addDays, getCurrentYearMonthVN, getGridDateRange, getTodayVN, getWeekDays } from './timezone.js';
 import {
@@ -27,6 +28,7 @@ import {
   renderStatsView,
   renderTeamMembersList,
   renderWeekTimetable,
+  resetWeekScroll,
   showToast,
   updateCurrentTimeLine
 } from './ui.js';
@@ -356,6 +358,87 @@ function bindEvents() {
     });
   });
 
+  // Cài app về điện thoại (Android & iOS)
+  let deferredInstallPrompt = null;
+  const installBtn = document.getElementById('btn-install-app');
+  const installPromptBtn = document.getElementById('btn-install-prompt');
+  const isStandalone =
+    window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  const isMobileOrSafari = /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+
+  if (!isStandalone && isMobileOrSafari) {
+    installBtn.classList.remove('hidden');
+  }
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if (!isStandalone) {
+      installBtn.classList.remove('hidden');
+      installPromptBtn.classList.remove('hidden');
+    }
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    installBtn.classList.add('hidden');
+    installPromptBtn.classList.add('hidden');
+    closeModal('install-modal');
+    showToast('Đã cài đặt Lịch Makeup lên màn hình chính!', 'success');
+  });
+
+  const triggerNativeInstall = async () => {
+    if (!deferredInstallPrompt) return false;
+    deferredInstallPrompt.prompt();
+    const { outcome } = await deferredInstallPrompt.userChoice;
+    if (outcome === 'accepted') {
+      deferredInstallPrompt = null;
+      installPromptBtn.classList.add('hidden');
+      closeModal('install-modal');
+    }
+    return true;
+  };
+
+  installBtn.addEventListener('click', async () => {
+    if (deferredInstallPrompt) {
+      await triggerNativeInstall();
+    } else {
+      openModal('install-modal');
+    }
+  });
+
+  installPromptBtn.addEventListener('click', triggerNativeInstall);
+
+  // Đổi giao diện Sáng / Tối
+  const themeBtn = document.getElementById('btn-toggle-theme');
+  const applyTheme = (theme) => {
+    document.documentElement.setAttribute('data-theme', theme);
+    const icon = themeBtn.querySelector('.material-symbols-outlined');
+    const label = themeBtn.querySelector('span:not(.material-symbols-outlined)');
+    if (icon) icon.textContent = theme === 'dark' ? 'light_mode' : 'dark_mode';
+    if (label) label.textContent = theme === 'dark' ? 'Sáng' : 'Tối';
+  };
+
+  let initialTheme = 'light';
+  try {
+    const savedTheme = localStorage.getItem(THEME_PREF_KEY);
+    if (savedTheme === 'dark' || savedTheme === 'light') {
+      initialTheme = savedTheme;
+    } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      initialTheme = 'dark';
+    }
+  } catch (_) {}
+  applyTheme(initialTheme);
+
+  themeBtn.addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+    const next = cur === 'dark' ? 'light' : 'dark';
+    try {
+      localStorage.setItem(THEME_PREF_KEY, next);
+    } catch (_) {}
+    applyTheme(next);
+  });
+
   // Nút hiện / ẩn mật khẩu
   document.querySelectorAll('[data-toggle-pw]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -423,7 +506,90 @@ function bindEvents() {
     await logoutUser();
   });
 
-  // Điều hướng Tuần / Tháng / Thống kê
+  // Vuốt ngang ở mép trái/phải bảng lịch tuần để chuyển sang tuần trước / tuần sau
+  const weekWrapper = document.getElementById('week-timetable-view');
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchStartScrollLeft = 0;
+
+  weekWrapper.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length !== 1) return;
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+      touchStartScrollLeft = weekWrapper.scrollLeft;
+    },
+    { passive: true }
+  );
+
+  weekWrapper.addEventListener(
+    'touchend',
+    (e) => {
+      if (state.viewMode !== 'week' || e.changedTouches.length !== 1) return;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      const dy = e.changedTouches[0].clientY - touchStartY;
+      if (Math.abs(dx) < 70 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+
+      const atLeftEdge = touchStartScrollLeft <= 4;
+      const atRightEdge =
+        touchStartScrollLeft + weekWrapper.clientWidth >= weekWrapper.scrollWidth - 4;
+
+      if (dx < 0 && atRightEdge) {
+        document.getElementById('btn-next-period').click();
+      } else if (dx > 0 && atLeftEdge) {
+        document.getElementById('btn-prev-period').click();
+      }
+    },
+    { passive: true }
+  );
+
+  // Điều hướng Tuần / Tháng / Thống kê (hiệu ứng trượt nối tiếp giữa lịch cũ và lịch mới)
+  function runConnectedTransition(direction, updateFn) {
+    const targetId =
+      state.viewMode === 'week'
+        ? 'week-timetable'
+        : state.viewMode === 'month'
+          ? 'calendar-grid'
+          : 'stats-view';
+    const el = document.getElementById(targetId);
+    const parent = el?.parentElement;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (!el || !parent || reduced) {
+      updateFn();
+      return;
+    }
+
+    parent.querySelectorAll('.anim-ghost').forEach((g) => g.remove());
+
+    const ghost = el.cloneNode(true);
+    ghost.removeAttribute('id');
+    ghost.classList.remove('anim-slide-next', 'anim-slide-prev');
+    ghost.classList.add('anim-ghost', direction === 'prev' ? 'anim-ghost-out-right' : 'anim-ghost-out-left');
+    ghost.style.top = `${el.offsetTop}px`;
+    ghost.style.height = `${el.offsetHeight}px`;
+    if (getComputedStyle(parent).position === 'static') {
+      parent.style.position = 'relative';
+    }
+    const prevOverflowX = parent.style.overflowX;
+    parent.style.overflowX = 'hidden';
+
+    updateFn();
+
+    parent.appendChild(ghost);
+    const inCls = direction === 'prev' ? 'anim-slide-prev' : 'anim-slide-next';
+    el.classList.remove('anim-slide-next', 'anim-slide-prev');
+    void el.offsetWidth;
+    el.classList.add(inCls);
+
+    setTimeout(() => {
+      ghost.remove();
+      el.classList.remove('anim-slide-next', 'anim-slide-prev');
+      parent.style.overflowX = prevOverflowX;
+    }, 320);
+  }
+
   function shiftStatsPeriod(delta) {
     if (state.statsPeriod === 'day') {
       state.statsDate = addDays(state.statsDate, delta);
@@ -449,69 +615,77 @@ function bindEvents() {
   }
 
   document.getElementById('btn-prev-period').addEventListener('click', () => {
-    if (state.viewMode === 'stats') {
-      shiftStatsPeriod(-1);
-      return;
-    }
-    if (state.viewMode === 'week') {
-      state.selectedDate = addDays(state.selectedDate, -7);
-      const [y, m] = state.selectedDate.split('-').map(Number);
-      if (y !== state.viewYear || m !== state.viewMonth) {
-        state.viewYear = y;
-        state.viewMonth = m;
+    runConnectedTransition('prev', () => {
+      if (state.viewMode === 'stats') {
+        shiftStatsPeriod(-1);
+        return;
+      }
+      if (state.viewMode === 'week') {
+        state.selectedDate = addDays(state.selectedDate, -7);
+        const [y, m] = state.selectedDate.split('-').map(Number);
+        if (y !== state.viewYear || m !== state.viewMonth) {
+          state.viewYear = y;
+          state.viewMonth = m;
+          subscribeActiveRange();
+        }
+      } else {
+        if (state.viewMonth === 1) {
+          state.viewMonth = 12;
+          state.viewYear -= 1;
+        } else {
+          state.viewMonth -= 1;
+        }
         subscribeActiveRange();
       }
-    } else {
-      if (state.viewMonth === 1) {
-        state.viewMonth = 12;
-        state.viewYear -= 1;
-      } else {
-        state.viewMonth -= 1;
-      }
-      subscribeActiveRange();
-    }
-    refreshAllViews();
+      refreshAllViews();
+    });
   });
 
   document.getElementById('btn-next-period').addEventListener('click', () => {
-    if (state.viewMode === 'stats') {
-      shiftStatsPeriod(1);
-      return;
-    }
-    if (state.viewMode === 'week') {
-      state.selectedDate = addDays(state.selectedDate, 7);
-      const [y, m] = state.selectedDate.split('-').map(Number);
-      if (y !== state.viewYear || m !== state.viewMonth) {
-        state.viewYear = y;
-        state.viewMonth = m;
+    runConnectedTransition('next', () => {
+      if (state.viewMode === 'stats') {
+        shiftStatsPeriod(1);
+        return;
+      }
+      if (state.viewMode === 'week') {
+        state.selectedDate = addDays(state.selectedDate, 7);
+        const [y, m] = state.selectedDate.split('-').map(Number);
+        if (y !== state.viewYear || m !== state.viewMonth) {
+          state.viewYear = y;
+          state.viewMonth = m;
+          subscribeActiveRange();
+        }
+      } else {
+        if (state.viewMonth === 12) {
+          state.viewMonth = 1;
+          state.viewYear += 1;
+        } else {
+          state.viewMonth += 1;
+        }
         subscribeActiveRange();
       }
-    } else {
-      if (state.viewMonth === 12) {
-        state.viewMonth = 1;
-        state.viewYear += 1;
-      } else {
-        state.viewMonth += 1;
-      }
-      subscribeActiveRange();
-    }
-    refreshAllViews();
+      refreshAllViews();
+    });
   });
 
   document.getElementById('btn-today').addEventListener('click', () => {
     const ym = getCurrentYearMonthVN();
     const today = getTodayVN();
-    state.viewYear = ym.year;
-    state.viewMonth = ym.month;
-    state.selectedDate = today;
-    state.statsDate = today;
-    state.statsMonth = `${ym.year}-${String(ym.month).padStart(2, '0')}`;
-    state.statsYear = ym.year;
-    document.getElementById('stats-date-input').value = state.statsDate;
-    document.getElementById('stats-month-input').value = state.statsMonth;
-    document.getElementById('stats-year-input').value = String(state.statsYear);
-    subscribeActiveRange();
-    refreshAllViews();
+    const dir = today >= state.selectedDate ? 'next' : 'prev';
+    runConnectedTransition(dir, () => {
+      state.viewYear = ym.year;
+      state.viewMonth = ym.month;
+      state.selectedDate = today;
+      state.statsDate = today;
+      state.statsMonth = `${ym.year}-${String(ym.month).padStart(2, '0')}`;
+      state.statsYear = ym.year;
+      document.getElementById('stats-date-input').value = state.statsDate;
+      document.getElementById('stats-month-input').value = state.statsMonth;
+      document.getElementById('stats-year-input').value = String(state.statsYear);
+      resetWeekScroll();
+      subscribeActiveRange();
+      refreshAllViews();
+    });
   });
 
   document.getElementById('btn-view-week').addEventListener('click', () => {
@@ -579,14 +753,16 @@ function bindEvents() {
   // Bấm vào thông báo mũi tên để nhảy tới tuần có lịch sắp tới
   document.getElementById('week-hint-banner').addEventListener('click', () => {
     if (!state.nextHintDate) return;
-    state.selectedDate = state.nextHintDate;
-    const [y, m] = state.selectedDate.split('-').map(Number);
-    if (y !== state.viewYear || m !== state.viewMonth) {
-      state.viewYear = y;
-      state.viewMonth = m;
-      subscribeActiveRange();
-    }
-    refreshAllViews();
+    runConnectedTransition('next', () => {
+      state.selectedDate = state.nextHintDate;
+      const [y, m] = state.selectedDate.split('-').map(Number);
+      if (y !== state.viewYear || m !== state.viewMonth) {
+        state.viewYear = y;
+        state.viewMonth = m;
+        subscribeActiveRange();
+      }
+      refreshAllViews();
+    });
   });
 
   // Hiện/ẩn lịch đã huỷ

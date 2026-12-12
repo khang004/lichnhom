@@ -73,6 +73,14 @@
         </div>
       </div>
       <div class="header-actions">
+        <button id="btn-install-app" type="button" class="btn btn-ghost btn-sm hidden" title="Cài app về điện thoại">
+          <span class="material-symbols-outlined">install_mobile</span>
+          <span>Cài App</span>
+        </button>
+        <button id="btn-toggle-theme" type="button" class="btn btn-ghost btn-sm" title="Đổi giao diện Sáng / Tối">
+          <span class="material-symbols-outlined">dark_mode</span>
+          <span>Tối</span>
+        </button>
         <button id="btn-edit-profile" type="button" class="btn btn-ghost btn-sm" title="Chỉnh sửa hồ sơ">
           <span class="material-symbols-outlined">account_circle</span>
           <span>Hồ sơ</span>
@@ -403,6 +411,30 @@
           <button id="profile-submit-btn" type="submit" class="btn btn-primary">Lưu thay đổi</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal Hướng dẫn cài App về điện thoại (Android & iOS) -->
+  <div id="install-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="install-modal-title">
+    <div class="modal-sheet modal-sheet-sm">
+      <div class="modal-header">
+        <h3 id="install-modal-title">Cài app về điện thoại</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="install-modal" aria-label="Đóng">✕</button>
+      </div>
+      <div class="detail-body">
+        <div class="detail-row">
+          <span class="detail-label">Trên iPhone / iPad (Safari)</span>
+          <span class="detail-value">1. Mở web bằng trình duyệt <strong>Safari</strong>.<br />2. Bấm nút <strong>Chia sẻ</strong> (ô vuông mũi tên lên ở thanh dưới).<br />3. Chọn <strong>Thêm vào MH chính (Add to Home Screen)</strong> -> bấm <strong>Thêm</strong>.</span>
+        </div>
+        <div class="detail-row">
+          <span class="detail-label">Trên Android (Chrome)</span>
+          <span class="detail-value">1. Mở web bằng <strong>Chrome</strong>.<br />2. Bấm nút <strong>Cài đặt ngay</strong> bên dưới (hoặc bấm menu <strong>⋮</strong> góc trên phải -> <strong>Cài đặt ứng dụng / Thêm vào màn hình chính</strong>).</span>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" data-close-modal="install-modal">Đóng</button>
+        <button id="btn-install-prompt" type="button" class="btn btn-primary hidden">Cài đặt ngay</button>
+      </div>
     </div>
   </div>
 

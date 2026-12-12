@@ -293,7 +293,7 @@ function drawStar(ctx, cx, cy, outerR, innerR, color) {
 function drawSnowflake(ctx, r, color) {
   ctx.save();
   ctx.strokeStyle = color;
-  ctx.lineWidth = 1.2;
+  ctx.lineWidth = 1.6;
   ctx.lineCap = 'round';
   ctx.beginPath();
   for (let i = 0; i < 6; i++) {
@@ -343,7 +343,7 @@ function startCanvasParticles(holidayId) {
 
   let width = window.innerWidth;
   let height = window.innerHeight;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  let dpr = Math.min(window.devicePixelRatio || 1, 3);
 
   const count = width < 600 ? 30 : 70;
   const palettes = {
@@ -367,7 +367,7 @@ function startCanvasParticles(holidayId) {
       xNorm: Math.random(),
       y: Math.random() * height,
       radius: 3 + d * 8,
-      alpha: 0.35 + d * 0.65,
+      alpha: 0.55 + d * 0.45,
       phase: Math.random() * Math.PI * 2,
       angle: Math.random() * Math.PI * 2,
       spin: (Math.random() - 0.5) * 1.4,
@@ -378,6 +378,7 @@ function startCanvasParticles(holidayId) {
   const resize = () => {
     width = window.innerWidth;
     height = window.innerHeight;
+    dpr = Math.min(window.devicePixelRatio || 1, 3);
     canvas.width = Math.floor(width * dpr);
     canvas.height = Math.floor(height * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -399,7 +400,10 @@ function startCanvasParticles(holidayId) {
 
     ctx.clearRect(0, 0, width, height);
 
-    const isDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const themeAttr = document.documentElement.getAttribute('data-theme');
+    const isDark =
+      themeAttr === 'dark' ||
+      (themeAttr !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
     for (const p of particles) {
       // Tốc độ rơi: d × 9% chiều cao màn hình mỗi giây
       p.y += p.d * 0.09 * height * dt;

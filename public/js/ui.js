@@ -14,7 +14,11 @@ const PX_PER_HOUR = 60; // 1 phút = 1px để tính toạ độ chuẩn xác
 let timelineStartHour = 4;
 let timelineEndHour = 23;
 const clusterIndexMap = new Map();
-let didAutoScrollTodayMobile = false;
+let lastScrolledWeekKey = null;
+
+export function resetWeekScroll() {
+  lastScrolledWeekKey = null;
+}
 
 let toastTimer = null;
 
@@ -713,13 +717,16 @@ export function renderWeekTimetable({
   container.append(header, body);
   updateCurrentTimeLine();
 
-  // Trên điện thoại, tự cuộn ngang tới cột Hôm nay 1 lần đầu để không làm giật khi người dùng đang tự cuộn
-  if (!didAutoScrollTodayMobile && typeof window !== 'undefined' && window.innerWidth < 768) {
+  // Trên điện thoại, mỗi khi chuyển sang tuần khác:
+  // - Nếu tuần đó có Hôm nay -> cuộn tới cột Hôm nay
+  // - Nếu là tuần khác -> cuộn về đầu tuần (Thứ 2) thay vì giữ nguyên vị trí cuộn cũ
+  const weekKey = weekDays[0]?.dateStr || '';
+  if (lastScrolledWeekKey !== weekKey && typeof window !== 'undefined' && window.innerWidth < 768) {
+    lastScrolledWeekKey = weekKey;
     const wrapper = document.getElementById('week-timetable-view');
     const todayHead = container.querySelector('.wt-day-head.today');
-    if (wrapper && todayHead) {
-      didAutoScrollTodayMobile = true;
-      const targetLeft = Math.max(0, todayHead.offsetLeft - 62);
+    if (wrapper) {
+      const targetLeft = todayHead ? Math.max(0, todayHead.offsetLeft - 62) : 0;
       wrapper.scrollTo({ left: targetLeft, behavior: 'auto' });
     }
   }

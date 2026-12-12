@@ -2210,11 +2210,11 @@ html, body {
 .holiday-garland {
   position: relative;
   width: 100%;
-  height: 76px;
-  margin-top: -6px;
-  margin-bottom: -10px;
+  height: 84px;
+  margin-top: 0;
+  margin-bottom: 0;
   pointer-events: none;
-  z-index: 15;
+  z-index: 28;
   overflow: hidden;
 }
 
@@ -2241,7 +2241,7 @@ html, body {
   width: 100%;
   height: 100%;
   pointer-events: none;
-  z-index: 45;
+  z-index: 26;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2368,9 +2368,9 @@ body.modal-open .week-timetable-wrapper {
   }
 
   .holiday-garland {
-    height: 56px;
-    margin-top: -4px;
-    margin-bottom: -6px;
+    height: 76px;
+    margin-top: 0;
+    margin-bottom: 0;
   }
 
   .schedule-container {
@@ -2553,5 +2553,232 @@ body.modal-open .week-timetable-wrapper {
     max-width: 100%;
     overflow-x: auto;
     overflow-y: auto;
+  }
+}
+
+/* Giao diện Tối (Dark Mode) */
+:root[data-theme="dark"] {
+  --bg: #0f172a;
+  --surface: #1e293b;
+  --surface-soft: #263348;
+  --border: #334155;
+  --text: #f1f5f9;
+  --text-muted: #94a3b8;
+  --primary: #ec4899;
+  --primary-hover: #db2777;
+  --primary-soft: rgba(236, 72, 153, 0.18);
+  --danger-soft: rgba(220, 38, 38, 0.2);
+  --success-soft: rgba(21, 128, 61, 0.22);
+  color-scheme: dark;
+}
+
+:root[data-theme="dark"] .app-header {
+  background: rgba(30, 41, 59, 0.94);
+}
+
+:root[data-theme="dark"] .form-group input,
+:root[data-theme="dark"] .form-group select,
+:root[data-theme="dark"] .stats-picker,
+:root[data-theme="dark"] .team-search-input {
+  background: #0f172a;
+  color: var(--text);
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .week-timetable-wrapper,
+:root[data-theme="dark"] .wt-header,
+:root[data-theme="dark"] .wt-day-head,
+:root[data-theme="dark"] .wt-time-col,
+:root[data-theme="dark"] .wt-day-col,
+:root[data-theme="dark"] .day-cell,
+:root[data-theme="dark"] .stats-member-row {
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .wt-corner {
+  background: #162032;
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .wt-grid-line {
+  border-top-color: #293548;
+}
+
+:root[data-theme="dark"] .wt-grid-half-line {
+  border-top-color: #232f42;
+}
+
+:root[data-theme="dark"] .wt-hour-tick {
+  color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .wt-empty-day {
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] .wt-day-head.today {
+  background: #fde047;
+}
+
+:root[data-theme="dark"] .wt-day-head.today .wt-day-name,
+:root[data-theme="dark"] .wt-day-head.today .wt-day-date {
+  color: #000000;
+}
+
+:root[data-theme="dark"] .wt-day-head.today.holiday {
+  background: linear-gradient(180deg, #fde047 0%, #fecaca 100%);
+}
+
+:root[data-theme="dark"] .wt-day-col.today {
+  background: rgba(250, 204, 21, 0.08);
+}
+
+:root[data-theme="dark"] .day-cell.today .day-number {
+  background: #fde047;
+  color: #000000;
+}
+
+:root[data-theme="dark"] .wt-day-head.holiday {
+  background: rgba(220, 38, 38, 0.18);
+}
+
+:root[data-theme="dark"] .wt-event-title,
+:root[data-theme="dark"] .wt-event-row {
+  color: #f8fafc;
+}
+
+:root[data-theme="dark"] .wt-swap-btn {
+  background: #0f172a;
+  color: #f472b6;
+  border-color: #f472b6;
+}
+
+:root[data-theme="dark"] .profile-hero {
+  background: linear-gradient(135deg, #272038 0%, #3b1d36 55%, #1e293b 100%);
+}
+
+:root[data-theme="dark"] .profile-card-section {
+  background: #162032;
+}
+
+:root[data-theme="dark"] .profile-role-badge,
+:root[data-theme="dark"] .profile-avatar-edit {
+  background: #0f172a;
+}
+
+:root[data-theme="dark"] .team-member-item:hover {
+  background: #263348;
+}
+
+:root[data-theme="dark"] .wt-day-head:hover:not(.today) {
+  background: #263348;
+}
+
+/* Sửa lỗi nút trên header đè lên chữ "Lịch Makeup" ở màn hình điện thoại */
+@media (max-width: 767px) {
+  .app-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .header-left {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .header-left > div {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .user-subtitle {
+    justify-content: flex-end;
+    flex-shrink: 0;
+  }
+
+  .header-actions {
+    width: 100%;
+    justify-content: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .header-actions .btn-sm span:not(.material-symbols-outlined) {
+    display: inline !important;
+  }
+}
+
+/* Hiệu ứng chuyển lịch mượt mà nối tiếp nhau (tuần cũ trượt ra nối tiếp tuần mới trượt vào) */
+@keyframes slide-in-from-right {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes slide-out-to-left {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes slide-in-from-left {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes slide-out-to-right {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+.anim-slide-next {
+  animation: slide-in-from-right 0.3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.anim-slide-prev {
+  animation: slide-in-from-left 0.3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.anim-ghost {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  pointer-events: none;
+  z-index: 35;
+  background: var(--surface);
+}
+
+.anim-ghost-out-left {
+  animation: slide-out-to-left 0.3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.anim-ghost-out-right {
+  animation: slide-out-to-right 0.3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-slide-next,
+  .anim-slide-prev {
+    animation: none !important;
   }
 }
