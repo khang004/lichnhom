@@ -1,0 +1,85 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUser() {
+      return isSignedIn() && userExists() && userData().active != false;
+    }
+
+    function isLeader() {
+      return isActiveUser() && userData().role == 'leader';
+    }
+
+    // Hồ sơ thành viên nhóm
+    match /users/{userId} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isActiveUser());
+      allow create: if isLeader();
+      allow update: if isLeader()
+        || (
+          isActiveUser()
+          && request.auth.uid == userId
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.active == resource.data.active
+          && request.resource.data.email == resource.data.email
+        );
+      allow delete: if false;
+    }
+
+    // Lịch hẹn Makeup (không bao giờ cho phép xoá, chỉ huỷ bằng status = 'cancelled')
+    match /appointments/{apptId} {
+      allow read: if isActiveUser();
+
+      allow create: if isActiveUser()
+        && request.resource.data.status == 'active'
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.startMin is int
+        && request.resource.data.endMin is int
+        && request.resource.data.startMin < request.resource.data.endMin
+        && (isLeader() || request.resource.data.assigneeId == request.auth.uid);
+
+      allow update: if isActiveUser()
+        && (isLeader() || (resource.data.assigneeId == request.auth.uid && request.resource.data.assigneeId == request.auth.uid))
+        && request.resource.data.createdBy == resource.data.createdBy
+        && (
+          request.resource.data.status == 'cancelled'
+          || (
+            resource.data.status == 'active'
+            && request.resource.data.status == 'active'
+            && request.resource.data.startMin is int
+            && request.resource.data.endMin is int
+            && request.resource.data.startMin < request.resource.data.endMin
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // Khoá khung giờ theo từng người + từng ngày để transaction chống trùng giờ
+    match /dayLocks/{lockId} {
+      allow read: if isActiveUser();
+
+      allow create, update: if isActiveUser()
+        && (
+          isLeader()
+          || (
+            request.resource.data.assigneeId == request.auth.uid
+            && lockId.matches('^' + request.auth.uid + '_[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          )
+        );
+
+      allow delete: if false;
+    }
+  }
+}

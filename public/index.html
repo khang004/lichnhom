@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#be185d" />
+  <meta name="description" content="Ứng dụng đặt và quản lý lịch Makeup nội bộ cho nhóm" />
+
+  <!-- PWA & iOS Home Screen Support -->
+  <link rel="manifest" href="manifest.json" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Lịch Makeup" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+
+  <title>Lịch Makeup Nhóm</title>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <!-- Cảnh báo nếu chưa cấu hình Firebase -->
+  <div id="config-banner" class="config-banner hidden">
+    <strong>Chưa cấu hình Firebase:</strong> Hãy điền thông tin project Firebase vào tệp
+    <code>public/js/firebase-config.js</code> theo hướng dẫn trong <code>README.md</code>.
+  </div>
+
+  <!-- Màn hình tải ban đầu -->
+  <div id="loading-view" class="loading-view">
+    <div class="spinner"></div>
+    <p>Đang tải Lịch Makeup...</p>
+  </div>
+
+  <!-- Màn hình đăng nhập -->
+  <main id="login-view" class="login-view hidden">
+    <div class="login-card">
+      <div class="login-logo" aria-hidden="true">💄</div>
+      <h1>Lịch Makeup Nhóm</h1>
+      <p class="login-subtitle">Đăng nhập bằng tài khoản do Trưởng nhóm cấp</p>
+
+      <form id="login-form" class="form-stack">
+        <div class="form-group">
+          <label for="login-email">Email</label>
+          <input id="login-email" type="email" inputmode="email" autocomplete="email" required placeholder="ten@nhommakeup.vn" />
+        </div>
+        <div class="form-group">
+          <label for="login-password">Mật khẩu</label>
+          <div class="password-field">
+            <input id="login-password" type="password" autocomplete="current-password" required placeholder="Nhập mật khẩu" />
+            <button type="button" class="toggle-pw-btn" data-toggle-pw="login-password" aria-label="Hiện/ẩn mật khẩu">
+              <span class="material-symbols-outlined">visibility</span>
+            </button>
+          </div>
+        </div>
+        <label class="checkbox-row">
+          <input id="login-remember" type="checkbox" />
+          <span>Nhớ tài khoản và mật khẩu trên máy này</span>
+        </label>
+        <p id="login-error" class="form-error hidden"></p>
+        <button id="login-submit" type="submit" class="btn btn-primary btn-full">Đăng nhập</button>
+      </form>
+    </div>
+  </main>
+
+  <!-- Màn hình chính của ứng dụng -->
+  <div id="app-view" class="app-view hidden">
+    <header class="app-header">
+      <div class="header-left">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div>
+          <h1 class="app-title">Lịch Makeup</h1>
+          <div id="current-user-info" class="user-subtitle"></div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="btn-edit-profile" type="button" class="btn btn-ghost btn-sm" title="Chỉnh sửa hồ sơ">
+          <span class="material-symbols-outlined">account_circle</span>
+          <span>Hồ sơ</span>
+        </button>
+        <button id="btn-team-manage" type="button" class="btn btn-ghost btn-sm hidden" title="Quản lý thành viên">
+          <span class="material-symbols-outlined">group</span>
+          <span>Nhóm</span>
+        </button>
+        <button id="btn-logout" type="button" class="btn btn-ghost btn-sm" title="Đăng xuất">
+          <span class="material-symbols-outlined">logout</span>
+          <span>Thoát</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="schedule-container">
+      <!-- Thanh công cụ trên cùng -->
+      <div class="schedule-toolbar">
+        <div class="toolbar-left">
+          <div class="month-nav">
+            <button id="btn-prev-period" type="button" class="icon-btn" aria-label="Trước">‹</button>
+            <h2 id="period-label" class="period-label">07/12 – 13/12/2026</h2>
+            <button id="btn-next-period" type="button" class="icon-btn" aria-label="Sau">›</button>
+          </div>
+          <button id="btn-today" type="button" class="btn btn-outline btn-sm">Hôm nay</button>
+        </div>
+
+        <div class="toolbar-right">
+          <div class="view-switch" role="group" aria-label="Chế độ xem">
+            <button id="btn-view-week" type="button" class="view-switch-btn active">Tuần</button>
+            <button id="btn-view-month" type="button" class="view-switch-btn">Tháng</button>
+            <button id="btn-view-stats" type="button" class="view-switch-btn">Thống kê</button>
+          </div>
+          <label class="toggle-cancelled">
+            <input id="toggle-show-cancelled" type="checkbox" />
+            <span>Hiện lịch huỷ</span>
+          </label>
+          <button id="btn-add-appt" type="button" class="btn btn-primary btn-sm">
+            <span class="material-symbols-outlined">add</span>
+            <span>Đặt lịch</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Thông báo mũi tên nếu tuần hiện tại trống nhưng tuần sau có lịch -->
+      <button id="week-hint-banner" type="button" class="week-hint-banner hidden"></button>
+
+      <!-- Giao diện chính: Bảng thời khoá biểu tuần (Sáng / Chiều / Tối + T2..CN) -->
+      <section id="week-timetable-view" class="week-timetable-wrapper" aria-label="Thời khoá biểu tuần">
+        <div id="week-timetable" class="week-timetable"></div>
+      </section>
+
+      <!-- Giao diện lịch tháng (khi bấm chuyển sang Tháng) -->
+      <section id="month-view" class="month-view-card hidden" aria-label="Lịch tháng">
+        <div class="calendar-weekdays" aria-hidden="true">
+          <div>T2</div>
+          <div>T3</div>
+          <div>T4</div>
+          <div>T5</div>
+          <div>T6</div>
+          <div>T7</div>
+          <div>CN</div>
+        </div>
+        <div id="calendar-grid" class="calendar-grid" role="grid"></div>
+      </section>
+      <!-- Giao diện thống kê doanh thu -->
+      <section id="stats-view" class="stats-view-card hidden" aria-label="Thống kê số tiền">
+        <div class="stats-controls">
+          <div class="view-switch" role="group" aria-label="Kỳ thống kê">
+            <button id="btn-stats-day" type="button" class="view-switch-btn active">Ngày</button>
+            <button id="btn-stats-month" type="button" class="view-switch-btn">Tháng</button>
+            <button id="btn-stats-year" type="button" class="view-switch-btn">Năm</button>
+          </div>
+          <div class="stats-picker-wrap">
+            <input id="stats-date-input" type="date" class="stats-picker" />
+            <input id="stats-month-input" type="month" class="stats-picker hidden" />
+            <input id="stats-year-input" type="number" min="2020" max="2100" class="stats-picker hidden" placeholder="2026" />
+          </div>
+        </div>
+
+        <div id="stats-summary" class="stats-summary-grid"></div>
+        <div id="stats-breakdown" class="stats-breakdown"></div>
+      </section>
+    </main>
+
+    <!-- Nút đặt lịch nhanh nổi trên điện thoại -->
+    <button id="fab-add-appt" type="button" class="fab" aria-label="Đặt lịch mới">+</button>
+  </div>
+
+  <!-- Modal Đặt / Sửa lịch -->
+  <div id="appointment-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="appt-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3 id="appt-modal-title">Đặt lịch mới</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="appointment-modal" aria-label="Đóng">✕</button>
+      </div>
+      <form id="appointment-form" class="form-stack">
+        <input type="hidden" id="appt-id" />
+
+        <div class="form-group">
+          <label for="appt-assignee">Người phụ trách</label>
+          <select id="appt-assignee" required></select>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="appt-customer-name">Tên khách</label>
+            <input id="appt-customer-name" type="text" required placeholder="VD: Chị Lan" />
+          </div>
+          <div class="form-group">
+            <label for="appt-customer-phone">Số điện thoại</label>
+            <input id="appt-customer-phone" type="tel" inputmode="tel" required placeholder="09xx xxx xxx" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="appt-service">Dịch vụ</label>
+          <input id="appt-service" type="text" list="service-suggestions" required placeholder="VD: Makeup cô dâu + làm tóc" />
+          <datalist id="service-suggestions">
+            <option value="Makeup cô dâu"></option>
+            <option value="Makeup dự tiệc"></option>
+            <option value="Makeup chụp ảnh"></option>
+            <option value="Makeup kỷ yếu"></option>
+            <option value="Makeup + Làm tóc"></option>
+          </datalist>
+        </div>
+
+        <div class="form-group">
+          <label for="appt-location">Địa điểm</label>
+          <input id="appt-location" type="text" required placeholder="VD: Quận 1, TP.HCM hoặc Tại tiệm" />
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="appt-date">Ngày</label>
+            <input id="appt-date" type="date" required />
+          </div>
+          <div class="form-group">
+            <label for="appt-price">Giá tiền (VNĐ)</label>
+            <input id="appt-price" type="text" inputmode="decimal" required placeholder="VD: 500,000 hoặc 500,000.5" />
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="appt-start-time">Giờ bắt đầu</label>
+            <input id="appt-start-time" type="time" required />
+          </div>
+          <div class="form-group">
+            <label for="appt-end-time">Giờ kết thúc</label>
+            <input id="appt-end-time" type="time" required />
+          </div>
+        </div>
+
+        <p id="appt-form-error" class="form-error hidden"></p>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-outline" data-close-modal="appointment-modal">Đóng</button>
+          <button id="appt-submit-btn" type="submit" class="btn btn-primary">Lưu lịch</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Xác nhận huỷ lịch (không xoá dữ liệu) -->
+  <div id="cancel-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cancel-modal-title">
+    <div class="modal-sheet modal-sheet-sm">
+      <div class="modal-header">
+        <h3 id="cancel-modal-title">Huỷ lịch hẹn</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="cancel-modal" aria-label="Đóng">✕</button>
+      </div>
+      <form id="cancel-form" class="form-stack">
+        <input type="hidden" id="cancel-appt-id" />
+        <p id="cancel-appt-summary" class="cancel-summary"></p>
+        <p class="helper-text">Lịch huỷ vẫn được lưu lại để đối chiếu và sẽ giải phóng khung giờ cho người phụ trách.</p>
+        <div class="form-group">
+          <label for="cancel-reason">Lý do huỷ (không bắt buộc)</label>
+          <input id="cancel-reason" type="text" placeholder="VD: Khách dời ngày" />
+        </div>
+        <p id="cancel-form-error" class="form-error hidden"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-outline" data-close-modal="cancel-modal">Quay lại</button>
+          <button id="cancel-submit-btn" type="submit" class="btn btn-danger">Xác nhận huỷ</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Quản lý thành viên (chỉ Trưởng nhóm) -->
+  <div id="team-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="team-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3 id="team-modal-title">Quản lý thành viên</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="team-modal" aria-label="Đóng">✕</button>
+      </div>
+
+      <div class="team-modal-body">
+        <div class="view-switch team-tabs" role="group" aria-label="Quản lý nhóm">
+          <button id="btn-team-tab-list" type="button" class="view-switch-btn active">
+            Danh sách (<span id="team-count-badge">0</span>)
+          </button>
+          <button id="btn-team-tab-create" type="button" class="view-switch-btn">
+            + Tạo tài khoản
+          </button>
+        </div>
+
+        <section id="team-create-section" class="team-section hidden">
+          <form id="create-member-form" class="form-stack">
+            <div class="form-row">
+              <div class="form-group">
+                <label for="new-member-name">Họ tên</label>
+                <input id="new-member-name" type="text" required placeholder="VD: Ngọc Anh" />
+              </div>
+              <div class="form-group">
+                <label for="new-member-color">Màu lịch</label>
+                <input id="new-member-color" type="color" value="#db2777" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="new-member-email">Email đăng nhập</label>
+              <input id="new-member-email" type="email" required placeholder="ngocanh@nhommakeup.vn" />
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="new-member-password">Mật khẩu (≥ 6 ký tự)</label>
+                <input id="new-member-password" type="password" minlength="6" required placeholder="Tối thiểu 6 ký tự" />
+              </div>
+              <div class="form-group">
+                <label for="new-member-role">Vai trò</label>
+                <select id="new-member-role">
+                  <option value="member">Thành viên</option>
+                  <option value="leader">Trưởng nhóm</option>
+                </select>
+              </div>
+            </div>
+            <p id="create-member-error" class="form-error hidden"></p>
+            <button id="create-member-btn" type="submit" class="btn btn-primary btn-full">Tạo tài khoản</button>
+          </form>
+        </section>
+
+        <section id="team-list-section" class="team-section">
+          <div class="team-search-wrap">
+            <span class="material-symbols-outlined ms-sm team-search-icon">search</span>
+            <input id="team-search-input" type="search" class="team-search-input" placeholder="Tìm theo tên hoặc email..." />
+          </div>
+          <div id="team-members-list" class="team-members-list"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Xem chi tiết lịch hẹn -->
+  <div id="detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="detail-modal-title">
+    <div class="modal-sheet modal-sheet-sm">
+      <div class="modal-header">
+        <h3 id="detail-modal-title">Chi tiết lịch hẹn</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="detail-modal" aria-label="Đóng">✕</button>
+      </div>
+      <div id="detail-modal-body" class="detail-body"></div>
+      <div id="detail-modal-actions" class="modal-actions"></div>
+    </div>
+  </div>
+
+  <!-- Modal Chỉnh sửa hồ sơ cá nhân -->
+  <div id="profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title">
+    <div class="modal-sheet profile-sheet">
+      <div class="profile-hero">
+        <button type="button" class="icon-btn modal-close profile-close-btn" data-close-modal="profile-modal" aria-label="Đóng">✕</button>
+        <div class="profile-avatar-wrap">
+          <div id="profile-avatar" class="profile-avatar">K</div>
+          <label for="profile-avatar-input" class="profile-avatar-edit" title="Chọn ảnh đại diện">
+            <span class="material-symbols-outlined">photo_camera</span>
+          </label>
+          <input id="profile-avatar-input" type="file" accept="image/*" class="hidden" />
+        </div>
+        <h3 id="profile-modal-title" class="profile-hero-name">Hồ sơ cá nhân</h3>
+        <p id="profile-preview-email" class="profile-hero-email"></p>
+        <div class="profile-hero-actions">
+          <span id="profile-role-badge" class="profile-role-badge">Thành viên</span>
+          <button id="btn-remove-avatar" type="button" class="btn-link-sm hidden">Xoá ảnh</button>
+        </div>
+      </div>
+
+      <form id="profile-form" class="form-stack profile-form-body">
+        <input id="profile-email" type="hidden" />
+
+        <div class="profile-card-section">
+          <div class="profile-section-label">Thông tin hiển thị</div>
+          <div class="form-group">
+            <label for="profile-name">Họ tên hiển thị</label>
+            <input id="profile-name" type="text" required placeholder="Nhập tên của bạn" />
+          </div>
+
+          <div class="form-group">
+            <label>Màu đại diện trên lịch</label>
+            <div class="color-picker-row">
+              <div id="profile-color-swatches" class="color-swatches">
+                <button type="button" class="color-swatch" data-color="#be185d" style="background:#be185d" aria-label="Hồng đậm"></button>
+                <button type="button" class="color-swatch" data-color="#db2777" style="background:#db2777" aria-label="Hồng tươi"></button>
+                <button type="button" class="color-swatch" data-color="#9333ea" style="background:#9333ea" aria-label="Tím"></button>
+                <button type="button" class="color-swatch" data-color="#4f46e5" style="background:#4f46e5" aria-label="Chàm"></button>
+                <button type="button" class="color-swatch" data-color="#2563eb" style="background:#2563eb" aria-label="Xanh dương"></button>
+                <button type="button" class="color-swatch" data-color="#0d9488" style="background:#0d9488" aria-label="Xanh ngọc"></button>
+                <button type="button" class="color-swatch" data-color="#d97706" style="background:#d97706" aria-label="Vàng cam"></button>
+                <button type="button" class="color-swatch" data-color="#dc2626" style="background:#dc2626" aria-label="Đỏ"></button>
+              </div>
+              <input id="profile-color" type="color" class="color-custom-input" title="Chọn màu tuỳ chỉnh" />
+            </div>
+          </div>
+        </div>
+
+        <div class="profile-card-section">
+          <div class="profile-section-label">Bảo mật</div>
+          <div class="form-group">
+            <label for="profile-new-password">Mật khẩu mới (để trống nếu không đổi)</label>
+            <div class="password-field">
+              <input id="profile-new-password" type="password" minlength="6" placeholder="Tối thiểu 6 ký tự" />
+              <button type="button" class="toggle-pw-btn" data-toggle-pw="profile-new-password" aria-label="Hiện/ẩn mật khẩu">
+                <span class="material-symbols-outlined">visibility</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <p id="profile-form-error" class="form-error hidden"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-outline" data-close-modal="profile-modal">Đóng</button>
+          <button id="profile-submit-btn" type="submit" class="btn btn-primary">Lưu thay đổi</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Thông báo nổi (Toast) -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

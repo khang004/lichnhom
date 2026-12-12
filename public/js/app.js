@@ -1,0 +1,935 @@
+import {
+  cancelAppointment,
+  createAppointment,
+  createTeamMember,
+  findNextActiveAppointmentDate,
+  initFirebase,
+  loginWithEmail,
+  logoutUser,
+  subscribeAppointmentsRange,
+  subscribeAuth,
+  subscribeUsers,
+  updateAppointment,
+  updateOwnProfile,
+  updateTeamMember
+} from './firebase-service.js';
+
+const SAVED_LOGIN_KEY = 'makeup_saved_login';
+import { initHolidayDecorations, syncHolidayForDates } from './holidays.js';
+import { addDays, getCurrentYearMonthVN, getGridDateRange, getTodayVN, getWeekDays } from './timezone.js';
+import {
+  closeModal,
+  openModal,
+  populateAssigneeSelect,
+  renderCalendar,
+  renderHeaderUser,
+  renderMemberFilterBar,
+  renderStatsView,
+  renderTeamMembersList,
+  renderWeekTimetable,
+  showToast,
+  updateCurrentTimeLine
+} from './ui.js';
+
+const initialYM = getCurrentYearMonthVN();
+const initialToday = getTodayVN();
+
+const state = {
+  currentUser: null,
+  users: [],
+  usersMap: new Map(),
+  appointments: [],
+  viewMode: 'week', // 'week' | 'month' | 'stats'
+  viewYear: initialYM.year,
+  viewMonth: initialYM.month,
+  selectedDate: initialToday,
+  statsPeriod: 'day', // 'day' | 'month' | 'year'
+  statsDate: initialToday,
+  statsMonth: `${initialYM.year}-${String(initialYM.month).padStart(2, '0')}`,
+  statsYear: initialYM.year,
+  filterUid: 'ALL',
+  showCancelled: false,
+  nextHintDate: null,
+  unsubUsers: null,
+  unsubAppointments: null
+};
+
+function registerServiceWorker() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch((err) => {
+      console.warn('Không thể đăng ký Service Worker:', err);
+    });
+  }
+}
+
+function showScreen(screen) {
+  document.getElementById('loading-view').classList.toggle('hidden', screen !== 'loading');
+  document.getElementById('login-view').classList.toggle('hidden', screen !== 'login');
+  document.getElementById('app-view').classList.toggle('hidden', screen !== 'app');
+}
+
+function clearSubscriptions() {
+  if (state.unsubUsers) {
+    state.unsubUsers();
+    state.unsubUsers = null;
+  }
+  if (state.unsubAppointments) {
+    state.unsubAppointments();
+    state.unsubAppointments = null;
+  }
+}
+
+function getStatsRangeAndLabel() {
+  if (state.statsPeriod === 'day') {
+    const [y, m, d] = state.statsDate.split('-');
+    return {
+      startDate: state.statsDate,
+      endDate: state.statsDate,
+      label: `Thống kê ngày ${d}/${m}/${y}`
+    };
+  }
+  if (state.statsPeriod === 'month') {
+    const [y, m] = state.statsMonth.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    return {
+      startDate: `${y}-${String(m).padStart(2, '0')}-01`,
+      endDate: `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
+      label: `Thống kê tháng ${m}/${y}`
+    };
+  }
+  const y = Number(state.statsYear) || initialYM.year;
+  return {
+    startDate: `${y}-01-01`,
+    endDate: `${y}-12-31`,
+    label: `Thống kê năm ${y}`
+  };
+}
+
+function refreshAllViews() {
+  if (!state.currentUser) return;
+  renderHeaderUser(state.currentUser);
+  const isWeek = state.viewMode === 'week';
+  const isMonth = state.viewMode === 'month';
+  const isStats = state.viewMode === 'stats';
+
+  document.getElementById('week-timetable-view').classList.toggle('hidden', !isWeek);
+  document.getElementById('month-view').classList.toggle('hidden', !isMonth);
+  document.getElementById('stats-view').classList.toggle('hidden', !isStats);
+  document.getElementById('btn-view-week').classList.toggle('active', isWeek);
+  document.getElementById('btn-view-month').classList.toggle('active', isMonth);
+  document.getElementById('btn-view-stats').classList.toggle('active', isStats);
+
+  if (isWeek) {
+    renderWeekTimetable({
+      anchorDate: state.selectedDate,
+      appointments: state.appointments,
+      usersMap: state.usersMap,
+      currentUser: state.currentUser,
+      filterUid: state.filterUid,
+      showCancelled: state.showCancelled,
+      onEdit: openEditAppointmentModal,
+      onCancel: openCancelAppointmentModal,
+      onSlotClick: (dateStr, hour) => {
+        state.selectedDate = dateStr;
+        openNewAppointmentModal(dateStr, hour);
+      }
+    });
+    updateWeekEmptyHint();
+    syncHolidayForDates([state.selectedDate, ...getWeekDays(state.selectedDate).map((d) => d.dateStr)]);
+  } else if (isMonth) {
+    hideWeekHint();
+    syncHolidayForDates([state.selectedDate]);
+    renderCalendar({
+      year: state.viewYear,
+      month: state.viewMonth,
+      selectedDate: state.selectedDate,
+      appointments: state.appointments,
+      usersMap: state.usersMap,
+      filterUid: state.filterUid,
+      onSelectDate: (dateStr) => {
+        state.selectedDate = dateStr;
+        const [y, m] = dateStr.split('-').map(Number);
+        if (y !== state.viewYear || m !== state.viewMonth) {
+          state.viewYear = y;
+          state.viewMonth = m;
+          subscribeActiveRange();
+        }
+        // Bấm vào ngày trên lịch tháng -> chuyển sang xem tuần chứa ngày đó
+        state.viewMode = 'week';
+        refreshAllViews();
+      }
+    });
+  } else {
+    hideWeekHint();
+    syncHolidayForDates([getTodayVN()]);
+    const { label } = getStatsRangeAndLabel();
+    document.getElementById('btn-stats-day').classList.toggle('active', state.statsPeriod === 'day');
+    document.getElementById('btn-stats-month').classList.toggle('active', state.statsPeriod === 'month');
+    document.getElementById('btn-stats-year').classList.toggle('active', state.statsPeriod === 'year');
+    document.getElementById('stats-date-input').classList.toggle('hidden', state.statsPeriod !== 'day');
+    document.getElementById('stats-month-input').classList.toggle('hidden', state.statsPeriod !== 'month');
+    document.getElementById('stats-year-input').classList.toggle('hidden', state.statsPeriod !== 'year');
+
+    renderStatsView({
+      statsLabel: label,
+      appointments: state.appointments,
+      users: state.users,
+      usersMap: state.usersMap,
+      currentUser: state.currentUser
+    });
+  }
+
+  if (state.currentUser.role === 'leader') {
+    const query = document.getElementById('team-search-input')?.value || '';
+    renderTeamMembersList(state.users, state.currentUser, handleUpdateMember, query);
+  }
+}
+
+function hideWeekHint() {
+  state.nextHintDate = null;
+  document.getElementById('week-hint-banner').classList.add('hidden');
+  document.getElementById('btn-next-period').classList.remove('has-hint');
+}
+
+async function updateWeekEmptyHint() {
+  const banner = document.getElementById('week-hint-banner');
+  const nextBtn = document.getElementById('btn-next-period');
+  const weekDays = getWeekDays(state.selectedDate);
+  const weekStart = weekDays[0].dateStr;
+  const weekEnd = weekDays[6].dateStr;
+
+  const hasThisWeek = state.appointments.some(
+    (a) => a.status === 'active' && a.date >= weekStart && a.date <= weekEnd
+  );
+  if (hasThisWeek) {
+    hideWeekHint();
+    return;
+  }
+
+  let nextDate =
+    state.appointments.find((a) => a.status === 'active' && a.date > weekEnd)?.date || null;
+
+  if (!nextDate) {
+    try {
+      nextDate = await findNextActiveAppointmentDate(weekEnd);
+    } catch (_) {
+      nextDate = null;
+    }
+  }
+
+  if (!nextDate) {
+    hideWeekHint();
+    return;
+  }
+
+  state.nextHintDate = nextDate;
+  const [y, m, d] = nextDate.split('-');
+  banner.textContent = `Tuần này đang trống · Có lịch sắp tới vào ${d}/${m}/${y} — Bấm để xem →`;
+  banner.classList.remove('hidden');
+  nextBtn.classList.add('has-hint');
+}
+
+function subscribeActiveRange() {
+  if (state.unsubAppointments) {
+    state.unsubAppointments();
+  }
+  const range =
+    state.viewMode === 'stats'
+      ? getStatsRangeAndLabel()
+      : getGridDateRange(state.viewYear, state.viewMonth);
+
+  state.unsubAppointments = subscribeAppointmentsRange(
+    range.startDate,
+    range.endDate,
+    (list) => {
+      state.appointments = list;
+      refreshAllViews();
+    },
+    (err) => {
+      showToast(`Lỗi đồng bộ lịch: ${err.message}`, 'error');
+    }
+  );
+}
+
+function subscribeMonthAppointments() {
+  subscribeActiveRange();
+}
+
+function startRealtimeData() {
+  clearSubscriptions();
+  state.unsubUsers = subscribeUsers(
+    (users) => {
+      state.users = users;
+      state.usersMap = new Map(users.map((u) => [u.uid, u]));
+      // Cập nhật thông tin currentUser nếu trưởng nhóm vừa đổi màu/vai trò
+      const me = state.usersMap.get(state.currentUser.uid);
+      if (me) {
+        state.currentUser = {
+          ...state.currentUser,
+          name: me.name || state.currentUser.name,
+          role: me.role === 'leader' ? 'leader' : 'member',
+          color: me.color || '#db2777',
+          avatarUrl: me.avatarUrl || '',
+          active: me.active !== false
+        };
+      }
+      refreshAllViews();
+    },
+    (err) => {
+      showToast(`Lỗi tải danh sách nhóm: ${err.message}`, 'error');
+    }
+  );
+  subscribeMonthAppointments();
+}
+
+function openNewAppointmentModal(presetDate = null, presetHour = null) {
+  document.getElementById('appt-modal-title').textContent = 'Đặt lịch mới';
+  document.getElementById('appointment-form').reset();
+  document.getElementById('appt-id').value = '';
+  document.getElementById('appt-customer-name').value = '';
+  document.getElementById('appt-customer-phone').value = '';
+  document.getElementById('appt-service').value = '';
+  document.getElementById('appt-location').value = '';
+  document.getElementById('appt-price').value = '';
+  document.getElementById('appt-date').value = typeof presetDate === 'string' ? presetDate : state.selectedDate;
+  const startH = typeof presetHour === 'number' ? presetHour : 8;
+  const endH = Math.min(23, startH + 2);
+  document.getElementById('appt-start-time').value = `${String(startH).padStart(2, '0')}:00`;
+  document.getElementById('appt-end-time').value = `${String(endH).padStart(2, '0')}:00`;
+  document.getElementById('appt-form-error').classList.add('hidden');
+
+  const defaultAssignee =
+    state.filterUid !== 'ALL' && state.currentUser.role === 'leader'
+      ? state.filterUid
+      : state.currentUser.uid;
+  populateAssigneeSelect(state.users, state.currentUser, defaultAssignee);
+  openModal('appointment-modal');
+}
+
+function openEditAppointmentModal(appt) {
+  document.getElementById('appt-modal-title').textContent = 'Chỉnh sửa lịch hẹn';
+  document.getElementById('appt-id').value = appt.id;
+  document.getElementById('appt-customer-name').value = appt.customerName || '';
+  document.getElementById('appt-customer-phone').value = appt.customerPhone || '';
+  document.getElementById('appt-service').value = appt.service || '';
+  document.getElementById('appt-location').value = appt.location || '';
+  document.getElementById('appt-price').value =
+    appt.price != null
+      ? new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(Number(appt.price) || 0)
+      : '0';
+  document.getElementById('appt-date').value = appt.date;
+  document.getElementById('appt-start-time').value = appt.startTime;
+  document.getElementById('appt-end-time').value = appt.endTime;
+  document.getElementById('appt-form-error').classList.add('hidden');
+
+  populateAssigneeSelect(state.users, state.currentUser, appt.assigneeId);
+  openModal('appointment-modal');
+}
+
+function openCancelAppointmentModal(appt) {
+  const owner = state.usersMap.get(appt.assigneeId);
+  document.getElementById('cancel-appt-id').value = appt.id;
+  document.getElementById('cancel-reason').value = '';
+  document.getElementById('cancel-form-error').classList.add('hidden');
+  document.getElementById('cancel-appt-summary').textContent =
+    `${appt.date} (${appt.startTime}–${appt.endTime}) · Khách: ${appt.customerName} · Phụ trách: ${owner?.name || ''}`;
+  openModal('cancel-modal');
+}
+
+async function handleUpdateMember(uid, updates) {
+  try {
+    await updateTeamMember(uid, updates);
+    showToast('Đã cập nhật thông tin thành viên', 'success');
+  } catch (err) {
+    showToast(err.message || 'Không thể cập nhật thành viên', 'error');
+  }
+}
+
+function bindEvents() {
+  // Đóng modal khi bấm nút X hoặc bấm ra ngoài
+  document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+    btn.addEventListener('click', () => closeModal(btn.getAttribute('data-close-modal')));
+  });
+  document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeModal(backdrop.id);
+    });
+  });
+
+  // Nút hiện / ẩn mật khẩu
+  document.querySelectorAll('[data-toggle-pw]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const input = document.getElementById(btn.getAttribute('data-toggle-pw'));
+      if (!input) return;
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      const icon = btn.querySelector('.material-symbols-outlined');
+      if (icon) {
+        icon.textContent = show ? 'visibility_off' : 'visibility';
+      } else {
+        btn.textContent = show ? 'Ẩn' : 'Hiện';
+      }
+    });
+  });
+
+  // Điền sẵn tài khoản đã lưu (nếu có)
+  try {
+    const raw = localStorage.getItem(SAVED_LOGIN_KEY);
+    if (raw) {
+      const saved = JSON.parse(raw);
+      if (saved.email) document.getElementById('login-email').value = saved.email;
+      if (saved.password) document.getElementById('login-password').value = saved.password;
+      document.getElementById('login-remember').checked = true;
+    }
+  } catch (_) {
+    // Bỏ qua nếu localStorage bị lỗi
+  }
+
+  // Đăng nhập
+  document.getElementById('login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('login-error');
+    const submitBtn = document.getElementById('login-submit');
+    errEl.classList.add('hidden');
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Đang đăng nhập...';
+
+    try {
+      const email = document.getElementById('login-email').value;
+      const password = document.getElementById('login-password').value;
+      const remember = document.getElementById('login-remember').checked;
+      await loginWithEmail(email, password);
+      try {
+        if (remember) {
+          localStorage.setItem(SAVED_LOGIN_KEY, JSON.stringify({ email, password }));
+        } else {
+          localStorage.removeItem(SAVED_LOGIN_KEY);
+        }
+      } catch (_) {
+        // Bỏ qua lỗi quota localStorage
+      }
+    } catch (err) {
+      errEl.textContent = 'Email hoặc mật khẩu chưa đúng, hoặc tài khoản chưa được cấp.';
+      errEl.classList.remove('hidden');
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Đăng nhập';
+    }
+  });
+
+  // Đăng xuất
+  document.getElementById('btn-logout').addEventListener('click', async () => {
+    clearSubscriptions();
+    await logoutUser();
+  });
+
+  // Điều hướng Tuần / Tháng / Thống kê
+  function shiftStatsPeriod(delta) {
+    if (state.statsPeriod === 'day') {
+      state.statsDate = addDays(state.statsDate, delta);
+      document.getElementById('stats-date-input').value = state.statsDate;
+    } else if (state.statsPeriod === 'month') {
+      let [y, m] = state.statsMonth.split('-').map(Number);
+      m += delta;
+      if (m < 1) {
+        m = 12;
+        y -= 1;
+      } else if (m > 12) {
+        m = 1;
+        y += 1;
+      }
+      state.statsMonth = `${y}-${String(m).padStart(2, '0')}`;
+      document.getElementById('stats-month-input').value = state.statsMonth;
+    } else {
+      state.statsYear = (Number(state.statsYear) || initialYM.year) + delta;
+      document.getElementById('stats-year-input').value = String(state.statsYear);
+    }
+    subscribeActiveRange();
+    refreshAllViews();
+  }
+
+  document.getElementById('btn-prev-period').addEventListener('click', () => {
+    if (state.viewMode === 'stats') {
+      shiftStatsPeriod(-1);
+      return;
+    }
+    if (state.viewMode === 'week') {
+      state.selectedDate = addDays(state.selectedDate, -7);
+      const [y, m] = state.selectedDate.split('-').map(Number);
+      if (y !== state.viewYear || m !== state.viewMonth) {
+        state.viewYear = y;
+        state.viewMonth = m;
+        subscribeActiveRange();
+      }
+    } else {
+      if (state.viewMonth === 1) {
+        state.viewMonth = 12;
+        state.viewYear -= 1;
+      } else {
+        state.viewMonth -= 1;
+      }
+      subscribeActiveRange();
+    }
+    refreshAllViews();
+  });
+
+  document.getElementById('btn-next-period').addEventListener('click', () => {
+    if (state.viewMode === 'stats') {
+      shiftStatsPeriod(1);
+      return;
+    }
+    if (state.viewMode === 'week') {
+      state.selectedDate = addDays(state.selectedDate, 7);
+      const [y, m] = state.selectedDate.split('-').map(Number);
+      if (y !== state.viewYear || m !== state.viewMonth) {
+        state.viewYear = y;
+        state.viewMonth = m;
+        subscribeActiveRange();
+      }
+    } else {
+      if (state.viewMonth === 12) {
+        state.viewMonth = 1;
+        state.viewYear += 1;
+      } else {
+        state.viewMonth += 1;
+      }
+      subscribeActiveRange();
+    }
+    refreshAllViews();
+  });
+
+  document.getElementById('btn-today').addEventListener('click', () => {
+    const ym = getCurrentYearMonthVN();
+    const today = getTodayVN();
+    state.viewYear = ym.year;
+    state.viewMonth = ym.month;
+    state.selectedDate = today;
+    state.statsDate = today;
+    state.statsMonth = `${ym.year}-${String(ym.month).padStart(2, '0')}`;
+    state.statsYear = ym.year;
+    document.getElementById('stats-date-input').value = state.statsDate;
+    document.getElementById('stats-month-input').value = state.statsMonth;
+    document.getElementById('stats-year-input').value = String(state.statsYear);
+    subscribeActiveRange();
+    refreshAllViews();
+  });
+
+  document.getElementById('btn-view-week').addEventListener('click', () => {
+    const wasStats = state.viewMode === 'stats';
+    state.viewMode = 'week';
+    if (wasStats) subscribeActiveRange();
+    refreshAllViews();
+  });
+
+  document.getElementById('btn-view-month').addEventListener('click', () => {
+    const wasStats = state.viewMode === 'stats';
+    state.viewMode = 'month';
+    if (wasStats) subscribeActiveRange();
+    refreshAllViews();
+  });
+
+  document.getElementById('btn-view-stats').addEventListener('click', () => {
+    state.viewMode = 'stats';
+    document.getElementById('stats-date-input').value = state.statsDate;
+    document.getElementById('stats-month-input').value = state.statsMonth;
+    document.getElementById('stats-year-input').value = String(state.statsYear);
+    subscribeActiveRange();
+    refreshAllViews();
+  });
+
+  document.getElementById('btn-stats-day').addEventListener('click', () => {
+    state.statsPeriod = 'day';
+    subscribeActiveRange();
+    refreshAllViews();
+  });
+
+  document.getElementById('btn-stats-month').addEventListener('click', () => {
+    state.statsPeriod = 'month';
+    subscribeActiveRange();
+    refreshAllViews();
+  });
+
+  document.getElementById('btn-stats-year').addEventListener('click', () => {
+    state.statsPeriod = 'year';
+    subscribeActiveRange();
+    refreshAllViews();
+  });
+
+  document.getElementById('stats-date-input').addEventListener('change', (e) => {
+    if (!e.target.value) return;
+    state.statsDate = e.target.value;
+    subscribeActiveRange();
+  });
+
+  document.getElementById('stats-month-input').addEventListener('change', (e) => {
+    if (!e.target.value) return;
+    state.statsMonth = e.target.value;
+    subscribeActiveRange();
+  });
+
+  const onStatsYearChange = (e) => {
+    const yr = Number(e.target.value);
+    if (!yr || yr < 2020 || yr > 2100) return;
+    state.statsYear = yr;
+    subscribeActiveRange();
+  };
+  document.getElementById('stats-year-input').addEventListener('change', onStatsYearChange);
+  document.getElementById('stats-year-input').addEventListener('input', onStatsYearChange);
+
+  // Bấm vào thông báo mũi tên để nhảy tới tuần có lịch sắp tới
+  document.getElementById('week-hint-banner').addEventListener('click', () => {
+    if (!state.nextHintDate) return;
+    state.selectedDate = state.nextHintDate;
+    const [y, m] = state.selectedDate.split('-').map(Number);
+    if (y !== state.viewYear || m !== state.viewMonth) {
+      state.viewYear = y;
+      state.viewMonth = m;
+      subscribeActiveRange();
+    }
+    refreshAllViews();
+  });
+
+  // Hiện/ẩn lịch đã huỷ
+  document.getElementById('toggle-show-cancelled').addEventListener('change', (e) => {
+    state.showCancelled = e.target.checked;
+    refreshAllViews();
+  });
+
+  // Tự động thêm dấu phẩy ngăn cách hàng nghìn khi nhập giá tiền (500000 -> 500,000)
+  document.getElementById('appt-price').addEventListener('input', (e) => {
+    const input = e.target;
+    const cleaned = input.value.replace(/[^0-9.]/g, '');
+    const parts = cleaned.split('.');
+    const intPart = (parts[0] || '').replace(/^0+(?=\d)/, '');
+    const formattedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    input.value =
+      parts.length > 1
+        ? `${formattedInt || '0'}.${parts.slice(1).join('').slice(0, 2)}`
+        : formattedInt;
+  });
+
+  // Mở modal đặt lịch
+  document.getElementById('btn-add-appt').addEventListener('click', () => openNewAppointmentModal());
+  document.getElementById('fab-add-appt').addEventListener('click', () => openNewAppointmentModal());
+
+  // Cập nhật thanh ngang giờ hiện tại mỗi 30 giây
+  setInterval(() => {
+    if (state.currentUser && state.viewMode === 'week') {
+      updateCurrentTimeLine();
+    }
+  }, 30000);
+
+  // Lưu lịch mới / sửa lịch
+  document.getElementById('appointment-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('appt-form-error');
+    const submitBtn = document.getElementById('appt-submit-btn');
+    errEl.classList.add('hidden');
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Đang lưu...';
+
+    const apptId = document.getElementById('appt-id').value;
+    const payload = {
+      assigneeId: document.getElementById('appt-assignee').value,
+      customerName: document.getElementById('appt-customer-name').value,
+      customerPhone: document.getElementById('appt-customer-phone').value,
+      service: document.getElementById('appt-service').value,
+      location: document.getElementById('appt-location').value,
+      date: document.getElementById('appt-date').value,
+      price: document.getElementById('appt-price').value,
+      startTime: document.getElementById('appt-start-time').value,
+      endTime: document.getElementById('appt-end-time').value
+    };
+
+    try {
+      if (apptId) {
+        await updateAppointment(apptId, payload, state.currentUser);
+        showToast('Đã cập nhật lịch hẹn', 'success');
+      } else {
+        await createAppointment(payload, state.currentUser);
+        showToast('Đã đặt lịch thành công', 'success');
+      }
+      document.getElementById('appt-id').value = '';
+      document.getElementById('appointment-form').reset();
+      state.selectedDate = payload.date;
+      const [y, m] = payload.date.split('-').map(Number);
+      if (y !== state.viewYear || m !== state.viewMonth) {
+        state.viewYear = y;
+        state.viewMonth = m;
+        subscribeMonthAppointments();
+      }
+      closeModal('appointment-modal');
+      refreshAllViews();
+    } catch (err) {
+      errEl.textContent = err.message || 'Không thể lưu lịch hẹn.';
+      errEl.classList.remove('hidden');
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Lưu lịch';
+    }
+  });
+
+  // Xác nhận huỷ lịch
+  document.getElementById('cancel-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('cancel-form-error');
+    const submitBtn = document.getElementById('cancel-submit-btn');
+    errEl.classList.add('hidden');
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Đang huỷ...';
+
+    const apptId = document.getElementById('cancel-appt-id').value;
+    const reason = document.getElementById('cancel-reason').value;
+
+    try {
+      await cancelAppointment(apptId, reason, state.currentUser);
+      closeModal('cancel-modal');
+      showToast('Đã huỷ lịch hẹn (dữ liệu vẫn được lưu)', 'success');
+    } catch (err) {
+      errEl.textContent = err.message || 'Không thể huỷ lịch.';
+      errEl.classList.remove('hidden');
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Xác nhận huỷ';
+    }
+  });
+
+  // Chỉnh sửa hồ sơ cá nhân & Avatar
+  let pendingAvatarUrl = '';
+
+  function resizeImageToDataUrl(file, size = 128, quality = 0.78) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Không thể đọc tệp ảnh.'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Tệp không phải là ảnh hợp lệ.'));
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          const minSide = Math.min(img.width, img.height);
+          const sx = (img.width - minSide) / 2;
+          const sy = (img.height - minSide) / 2;
+          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        };
+        img.src = String(reader.result);
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function updateProfilePreview() {
+    const name = document.getElementById('profile-name').value.trim() || 'Thành viên';
+    const color = document.getElementById('profile-color').value || '#be185d';
+    const avatar = document.getElementById('profile-avatar');
+    avatar.innerHTML = '';
+    avatar.style.backgroundColor = color;
+    if (pendingAvatarUrl) {
+      const img = document.createElement('img');
+      img.src = pendingAvatarUrl;
+      img.alt = name;
+      avatar.appendChild(img);
+    } else {
+      avatar.textContent = name.charAt(0).toUpperCase();
+    }
+    document.getElementById('btn-remove-avatar').classList.toggle('hidden', !pendingAvatarUrl);
+    document.getElementById('profile-modal-title').textContent = name;
+    document.querySelectorAll('#profile-color-swatches .color-swatch').forEach((sw) => {
+      sw.classList.toggle('active', sw.getAttribute('data-color')?.toLowerCase() === color.toLowerCase());
+    });
+  }
+
+  document.getElementById('profile-avatar-input').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      pendingAvatarUrl = await resizeImageToDataUrl(file, 128, 0.78);
+      updateProfilePreview();
+    } catch (err) {
+      showToast(err.message || 'Không thể tải ảnh đại diện', 'error');
+    } finally {
+      e.target.value = '';
+    }
+  });
+
+  document.getElementById('btn-remove-avatar').addEventListener('click', () => {
+    pendingAvatarUrl = '';
+    updateProfilePreview();
+  });
+
+  document.getElementById('profile-name').addEventListener('input', updateProfilePreview);
+  document.getElementById('profile-color').addEventListener('input', updateProfilePreview);
+  document.querySelectorAll('#profile-color-swatches .color-swatch').forEach((sw) => {
+    sw.addEventListener('click', () => {
+      document.getElementById('profile-color').value = sw.getAttribute('data-color');
+      updateProfilePreview();
+    });
+  });
+
+  document.getElementById('btn-edit-profile').addEventListener('click', () => {
+    if (!state.currentUser) return;
+    pendingAvatarUrl = state.currentUser.avatarUrl || '';
+    document.getElementById('profile-email').value = state.currentUser.email || '';
+    document.getElementById('profile-preview-email').textContent = state.currentUser.email || '';
+    document.getElementById('profile-role-badge').textContent =
+      state.currentUser.role === 'leader' ? 'Trưởng nhóm' : 'Thành viên';
+    document.getElementById('profile-name').value = state.currentUser.name || '';
+    document.getElementById('profile-color').value = state.currentUser.color || '#be185d';
+    document.getElementById('profile-new-password').value = '';
+    document.getElementById('profile-form-error').classList.add('hidden');
+    updateProfilePreview();
+    openModal('profile-modal');
+  });
+
+  document.getElementById('profile-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('profile-form-error');
+    const btn = document.getElementById('profile-submit-btn');
+    errEl.classList.add('hidden');
+    btn.disabled = true;
+    btn.textContent = 'Đang lưu...';
+
+    try {
+      const newPassword = document.getElementById('profile-new-password').value;
+      await updateOwnProfile(state.currentUser.uid, {
+        name: document.getElementById('profile-name').value,
+        color: document.getElementById('profile-color').value,
+        avatarUrl: pendingAvatarUrl,
+        newPassword
+      });
+
+      // Nếu đang bật "Nhớ mật khẩu" thì cập nhật luôn mật khẩu mới
+      if (newPassword) {
+        try {
+          const raw = localStorage.getItem(SAVED_LOGIN_KEY);
+          if (raw) {
+            const saved = JSON.parse(raw);
+            saved.password = newPassword;
+            localStorage.setItem(SAVED_LOGIN_KEY, JSON.stringify(saved));
+          }
+        } catch (_) {}
+      }
+
+      closeModal('profile-modal');
+      showToast('Đã cập nhật hồ sơ cá nhân', 'success');
+    } catch (err) {
+      if (err.code === 'auth/requires-recent-login') {
+        errEl.textContent = 'Để đổi mật khẩu, bạn vui lòng đăng xuất rồi đăng nhập lại trước khi đổi.';
+      } else {
+        errEl.textContent = err.message || 'Không thể cập nhật hồ sơ.';
+      }
+      errEl.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Lưu thay đổi';
+    }
+  });
+
+  // Quản lý thành viên (Trưởng nhóm)
+  function switchTeamTab(tab) {
+    const isList = tab === 'list';
+    document.getElementById('btn-team-tab-list').classList.toggle('active', isList);
+    document.getElementById('btn-team-tab-create').classList.toggle('active', !isList);
+    document.getElementById('team-list-section').classList.toggle('hidden', !isList);
+    document.getElementById('team-create-section').classList.toggle('hidden', isList);
+  }
+
+  document.getElementById('btn-team-tab-list').addEventListener('click', () => switchTeamTab('list'));
+  document.getElementById('btn-team-tab-create').addEventListener('click', () => switchTeamTab('create'));
+  document.getElementById('team-search-input').addEventListener('input', (e) => {
+    renderTeamMembersList(state.users, state.currentUser, handleUpdateMember, e.target.value);
+  });
+
+  document.getElementById('btn-team-manage').addEventListener('click', () => {
+    document.getElementById('create-member-error').classList.add('hidden');
+    document.getElementById('team-search-input').value = '';
+    switchTeamTab('list');
+    renderTeamMembersList(state.users, state.currentUser, handleUpdateMember, '');
+    openModal('team-modal');
+  });
+
+  document.getElementById('create-member-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('create-member-error');
+    const btn = document.getElementById('create-member-btn');
+    errEl.classList.add('hidden');
+    btn.disabled = true;
+    btn.textContent = 'Đang tạo...';
+
+    try {
+      await createTeamMember({
+        name: document.getElementById('new-member-name').value,
+        email: document.getElementById('new-member-email').value,
+        password: document.getElementById('new-member-password').value,
+        role: document.getElementById('new-member-role').value,
+        color: document.getElementById('new-member-color').value
+      });
+      document.getElementById('create-member-form').reset();
+      switchTeamTab('list');
+      showToast('Đã tạo tài khoản thành viên mới', 'success');
+    } catch (err) {
+      errEl.textContent = err.message || 'Không thể tạo tài khoản.';
+      errEl.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Tạo tài khoản';
+    }
+  });
+}
+
+function bootstrap() {
+  registerServiceWorker();
+  bindEvents();
+  initHolidayDecorations();
+
+  const ok = initFirebase();
+  if (!ok) {
+    document.getElementById('config-banner').classList.remove('hidden');
+    showScreen('login');
+    return;
+  }
+
+  subscribeAuth(async (user) => {
+    if (!user) {
+      clearSubscriptions();
+      state.currentUser = null;
+      showScreen('login');
+      return;
+    }
+
+    if (user.missingProfile) {
+      showToast(
+        `Chưa tìm thấy hồ sơ tại users/${user.uid} trong Firestore. Kiểm tra lại Document ID hoặc tên collection "users".`,
+        'error'
+      );
+      await logoutUser();
+      return;
+    }
+
+    if (user.active === false) {
+      showToast('Tài khoản của bạn đã bị tạm khoá.', 'error');
+      await logoutUser();
+      return;
+    }
+
+    if (user.error) {
+      const code = user.error.code || '';
+      const msg =
+        code === 'permission-denied'
+          ? 'Lỗi quyền Firestore (permission-denied): Hãy publish firestore.rules lên Firebase Console hoặc chạy firebase deploy.'
+          : `Không thể tải thông tin tài khoản (${code || user.error.message || 'lỗi kết nối'}).`;
+      showToast(msg, 'error');
+      showScreen('login');
+      return;
+    }
+
+    state.currentUser = user;
+    showScreen('app');
+    startRealtimeData();
+  });
+}
+
+bootstrap();

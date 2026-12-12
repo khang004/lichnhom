@@ -1,0 +1,1208 @@
+import { getExactHolidayLabel } from './holidays.js';
+import {
+  buildMonthGrid,
+  formatFullDateVN,
+  formatMonthTitleVN,
+  formatWeekRangeVN,
+  getCurrentTimeVN,
+  getSessionLabel,
+  getTodayVN,
+  getWeekDays
+} from './timezone.js';
+
+const PX_PER_HOUR = 60; // 1 phút = 1px để tính toạ độ chuẩn xác
+let timelineStartHour = 4;
+let timelineEndHour = 23;
+const clusterIndexMap = new Map();
+let didAutoScrollTodayMobile = false;
+
+let toastTimer = null;
+
+export function showToast(message, type = 'default') {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = message;
+  el.className = 'toast';
+  if (type === 'error') el.classList.add('error');
+  if (type === 'success') el.classList.add('success');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.classList.add('hidden');
+  }, 3200);
+}
+
+function syncBodyScrollLock() {
+  const anyOpen = [...document.querySelectorAll('.modal-backdrop')].some(
+    (m) => !m.classList.contains('hidden')
+  );
+  document.body.classList.toggle('modal-open', anyOpen);
+}
+
+export function openModal(modalId) {
+  const el = document.getElementById(modalId);
+  if (el) el.classList.remove('hidden');
+  syncBodyScrollLock();
+}
+
+export function closeModal(modalId) {
+  const el = document.getElementById(modalId);
+  if (el) el.classList.add('hidden');
+  syncBodyScrollLock();
+}
+
+export function createIcon(name, extraClass = '') {
+  const span = document.createElement('span');
+  span.className = `material-symbols-outlined ${extraClass}`.trim();
+  span.setAttribute('aria-hidden', 'true');
+  span.textContent = name;
+  return span;
+}
+
+export function createAvatar(user, sizeClass = 'avatar-xs') {
+  const wrap = document.createElement('span');
+  wrap.className = `avatar-circle ${sizeClass}`;
+  const color = user?.color || '#db2777';
+  wrap.style.backgroundColor = color;
+
+  if (user?.avatarUrl) {
+    const img = document.createElement('img');
+    img.src = user.avatarUrl;
+    img.alt = user.name || 'Avatar';
+    wrap.appendChild(img);
+  } else {
+    const letter = (user?.name || user?.email || '?').trim().charAt(0).toUpperCase();
+    wrap.textContent = letter || '?';
+  }
+  return wrap;
+}
+
+export function renderHeaderUser(user) {
+  const infoEl = document.getElementById('current-user-info');
+  const teamBtn = document.getElementById('btn-team-manage');
+  if (!infoEl) return;
+
+  infoEl.innerHTML = '';
+  const avatar = createAvatar(user, 'avatar-xs');
+
+  const text = document.createElement('span');
+  const roleLabel = user.role === 'leader' ? 'Trưởng nhóm' : 'Thành viên';
+  text.textContent = `${user.name} · ${roleLabel}`;
+
+  infoEl.append(avatar, text);
+
+  if (teamBtn) {
+    teamBtn.classList.toggle('hidden', user.role !== 'leader');
+  }
+}
+
+export function renderMemberFilterBar(users, selectedFilterUid, onSelect) {
+  const bar = document.getElementById('member-filter-bar');
+  if (!bar) return;
+  bar.innerHTML = '';
+
+  const allBtn = document.createElement('button');
+  allBtn.type = 'button';
+  allBtn.className = `filter-chip ${selectedFilterUid === 'ALL' ? 'active' : ''}`;
+  allBtn.textContent = 'Tất cả nhóm';
+  allBtn.addEventListener('click', () => onSelect('ALL'));
+  bar.appendChild(allBtn);
+
+  for (const u of users) {
+    if (u.active === false) continue;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `filter-chip ${selectedFilterUid === u.uid ? 'active' : ''}`;
+
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.style.backgroundColor = u.color || '#db2777';
+
+    const label = document.createElement('span');
+    label.textContent = u.name || u.email;
+
+    btn.append(dot, label);
+    btn.addEventListener('click', () => onSelect(u.uid));
+    bar.appendChild(btn);
+  }
+}
+
+export function renderCalendar({
+  year,
+  month,
+  selectedDate,
+  appointments,
+  usersMap,
+  filterUid,
+  onSelectDate
+}) {
+  const monthLabel = document.getElementById('period-label');
+  const grid = document.getElementById('calendar-grid');
+  if (!grid || !monthLabel) return;
+
+  monthLabel.textContent = formatMonthTitleVN(year, month);
+  grid.innerHTML = '';
+
+  const todayStr = getTodayVN();
+  const cells = buildMonthGrid(year, month);
+
+  // Gom lịch active theo ngày
+  const activeByDate = new Map();
+  for (const appt of appointments) {
+    if (appt.status !== 'active') continue;
+    if (filterUid !== 'ALL' && appt.assigneeId !== filterUid) continue;
+    if (!activeByDate.has(appt.date)) {
+      activeByDate.set(appt.date, []);
+    }
+    activeByDate.get(appt.date).push(appt);
+  }
+
+  for (const cell of cells) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'day-cell';
+    if (!cell.inCurrentMonth) btn.classList.add('other-month');
+    if (cell.dateStr === todayStr) btn.classList.add('today');
+    if (cell.dateStr === selectedDate) btn.classList.add('selected');
+    btn.setAttribute('aria-label', cell.dateStr);
+
+    const num = document.createElement('span');
+    num.className = 'day-number';
+    num.textContent = String(cell.day);
+    btn.appendChild(num);
+
+    const holidayName = getExactHolidayLabel(cell.dateStr);
+    if (holidayName) {
+      btn.classList.add('holiday');
+      const hTag = document.createElement('span');
+      hTag.className = 'month-holiday-tag';
+      hTag.textContent = holidayName;
+      btn.appendChild(hTag);
+    }
+
+    const dayAppts = activeByDate.get(cell.dateStr) || [];
+    if (dayAppts.length > 0) {
+      const dots = document.createElement('div');
+      dots.className = 'day-dots';
+      const maxDots = 4;
+      dayAppts.slice(0, maxDots).forEach((appt) => {
+        const dot = document.createElement('span');
+        dot.className = 'day-dot';
+        const owner = usersMap.get(appt.assigneeId);
+        dot.style.backgroundColor = owner?.color || '#db2777';
+        dots.appendChild(dot);
+      });
+      if (dayAppts.length > maxDots) {
+        const more = document.createElement('span');
+        more.className = 'day-more';
+        more.textContent = `+${dayAppts.length - maxDots}`;
+        dots.appendChild(more);
+      }
+      btn.appendChild(dots);
+    }
+
+    btn.addEventListener('click', () => onSelectDate(cell.dateStr));
+    grid.appendChild(btn);
+  }
+}
+
+export function renderDayDetail({
+  selectedDate,
+  appointments,
+  usersMap,
+  currentUser,
+  filterUid,
+  showCancelled,
+  onEdit,
+  onCancel,
+  onSlotClick
+}) {
+  const titleEl = document.getElementById('selected-date-title');
+  const countEl = document.getElementById('selected-date-count');
+  const container = document.getElementById('day-appointments-list');
+  if (!titleEl || !countEl || !container) return;
+
+  titleEl.textContent = formatFullDateVN(selectedDate);
+
+  const dayList = appointments
+    .filter((a) => a.date === selectedDate)
+    .filter((a) => filterUid === 'ALL' || a.assigneeId === filterUid)
+    .filter((a) => showCancelled || a.status === 'active')
+    .sort((a, b) => (a.startMin || 0) - (b.startMin || 0));
+
+  const activeList = dayList.filter((a) => a.status === 'active');
+  countEl.textContent = `${activeList.length} lịch đang hoạt động`;
+
+  // Đếm theo buổi Sáng / Chiều / Tối
+  let sang = 0;
+  let chieu = 0;
+  let toi = 0;
+  for (const a of activeList) {
+    const label = getSessionLabel(a.startMin || 0);
+    if (label === 'Sáng') sang++;
+    else if (label === 'Chiều') chieu++;
+    else toi++;
+  }
+  const sangEl = document.getElementById('count-sang');
+  const chieuEl = document.getElementById('count-chieu');
+  const toiEl = document.getElementById('count-toi');
+  if (sangEl) sangEl.textContent = String(sang);
+  if (chieuEl) chieuEl.textContent = String(chieu);
+  if (toiEl) toiEl.textContent = String(toi);
+
+  // Mở rộng khung giờ nếu có lịch quá sớm hoặc quá muộn
+  let minHour = 4;
+  let maxHour = 23;
+  for (const a of dayList) {
+    if (typeof a.startMin === 'number') {
+      minHour = Math.min(minHour, Math.floor(a.startMin / 60));
+    }
+    if (typeof a.endMin === 'number') {
+      maxHour = Math.max(maxHour, Math.ceil(a.endMin / 60));
+    }
+  }
+  timelineStartHour = minHour;
+  timelineEndHour = Math.min(24, Math.max(23, maxHour));
+
+  const totalHours = timelineEndHour - timelineStartHour;
+  const totalHeight = totalHours * PX_PER_HOUR;
+  const startOffsetMin = timelineStartHour * 60;
+
+  container.innerHTML = '';
+
+  const board = document.createElement('div');
+  board.className = 'timeline-board';
+  board.style.height = `${totalHeight}px`;
+
+  const hoursCol = document.createElement('div');
+  hoursCol.className = 'timeline-hours';
+  hoursCol.style.height = `${totalHeight}px`;
+
+  const canvas = document.createElement('div');
+  canvas.className = 'timeline-canvas';
+  canvas.style.height = `${totalHeight}px`;
+
+  // Vẽ nền các buổi Sáng / Chiều / Tối
+  const bands = [
+    { cls: 'morning', label: 'Buổi sáng', from: Math.max(timelineStartHour, 4), to: Math.min(timelineEndHour, 12) },
+    { cls: 'afternoon', label: 'Buổi chiều', from: Math.max(timelineStartHour, 12), to: Math.min(timelineEndHour, 18) },
+    { cls: 'evening', label: 'Buổi tối', from: Math.max(timelineStartHour, 18), to: timelineEndHour }
+  ];
+  for (const b of bands) {
+    if (b.to <= b.from) continue;
+    const band = document.createElement('div');
+    band.className = `period-band ${b.cls}`;
+    band.style.top = `${(b.from - timelineStartHour) * PX_PER_HOUR}px`;
+    band.style.height = `${(b.to - b.from) * PX_PER_HOUR}px`;
+    const tag = document.createElement('span');
+    tag.className = 'period-tag';
+    tag.textContent = b.label;
+    band.appendChild(tag);
+    canvas.appendChild(band);
+  }
+
+  // Vẽ nhãn giờ & vạch kẻ ngang
+  for (let h = timelineStartHour; h <= timelineEndHour; h++) {
+    const topPx = (h - timelineStartHour) * PX_PER_HOUR;
+    if (h < timelineEndHour) {
+      const lbl = document.createElement('div');
+      lbl.className = `timeline-hour-label ${h === timelineStartHour ? 'first' : ''}`;
+      lbl.style.top = `${topPx}px`;
+      lbl.textContent = `${String(h).padStart(2, '0')}:00`;
+      hoursCol.appendChild(lbl);
+
+      const halfLine = document.createElement('div');
+      halfLine.className = 'timeline-half-line';
+      halfLine.style.top = `${topPx + PX_PER_HOUR / 2}px`;
+      canvas.appendChild(halfLine);
+    }
+
+    const line = document.createElement('div');
+    line.className = 'timeline-hour-line';
+    line.style.top = `${topPx}px`;
+    canvas.appendChild(line);
+  }
+
+  // Bấm vào khoảng trống trên trục giờ -> mở form đặt lịch ngay khung giờ đó
+  canvas.addEventListener('click', (e) => {
+    if (e.target.closest('.timeline-event')) return;
+    if (!onSlotClick) return;
+    const rect = canvas.getBoundingClientRect();
+    const clickY = Math.max(0, e.clientY - rect.top);
+    const clickedHour = Math.min(22, Math.max(0, timelineStartHour + Math.floor(clickY / PX_PER_HOUR)));
+    onSlotClick(clickedHour);
+  });
+
+  // Chia cột cho các lịch trùng giờ (nhiều người làm cùng giờ vẫn thấy rõ song song)
+  const layoutItems = layoutTimelineEvents(dayList);
+  for (const item of layoutItems) {
+    const { appt, col, totalCols } = item;
+    const owner = usersMap.get(appt.assigneeId);
+    const ownerColor = owner?.color || '#db2777';
+    const ownerName = owner?.name || 'Thành viên';
+    const isCancelled = appt.status === 'cancelled';
+
+    const startMin = typeof appt.startMin === 'number' ? appt.startMin : 480;
+    const endMin = typeof appt.endMin === 'number' ? appt.endMin : startMin + 60;
+    const topPx = Math.max(0, startMin - startOffsetMin);
+    const heightPx = Math.max(30, endMin - startMin);
+
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = `timeline-event ${isCancelled ? 'cancelled' : ''}`;
+    card.style.top = `${topPx}px`;
+    card.style.height = `${heightPx}px`;
+    card.style.left = `calc(${(col / totalCols) * 100}% + 3px)`;
+    card.style.width = `calc(${(1 / totalCols) * 100}% - 6px)`;
+    card.style.borderLeftColor = ownerColor;
+    card.style.backgroundColor = hexToRgba(ownerColor, isCancelled ? 0.08 : 0.14);
+
+    const timeEl = document.createElement('div');
+    timeEl.className = 'timeline-event-time';
+    timeEl.textContent = `${appt.startTime}–${appt.endTime}${isCancelled ? ' (Đã huỷ)' : ''}`;
+
+    const title = document.createElement('div');
+    title.className = 'timeline-event-title';
+    title.textContent = `${appt.customerName} · ${ownerName}`;
+
+    card.append(timeEl, title);
+
+    if (heightPx >= 52) {
+      const sub = document.createElement('div');
+      sub.className = 'timeline-event-sub';
+      sub.textContent = `${appt.service} · ${appt.location}`;
+      card.appendChild(sub);
+    }
+
+    card.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openDetailModal(appt, usersMap, currentUser, onEdit, onCancel);
+    });
+
+    canvas.appendChild(card);
+  }
+
+  board.append(hoursCol, canvas);
+  container.appendChild(board);
+
+  updateCurrentTimeLine(selectedDate);
+}
+
+/**
+ * Gom các lịch giao nhau theo thời gian thành từng cụm (cluster) để chuyển qua lại giữa các thẻ.
+ */
+function groupOverlappingClusters(events) {
+  const sorted = [...events].sort((a, b) => (a.startMin || 0) - (b.startMin || 0));
+  const clusters = [];
+  let current = [];
+  let clusterEnd = -1;
+
+  for (const appt of sorted) {
+    const start = typeof appt.startMin === 'number' ? appt.startMin : 480;
+    const end = typeof appt.endMin === 'number' ? appt.endMin : start + 60;
+    if (current.length > 0 && start >= clusterEnd) {
+      clusters.push(current);
+      current = [];
+      clusterEnd = -1;
+    }
+    current.push(appt);
+    clusterEnd = Math.max(clusterEnd, end);
+  }
+  if (current.length > 0) clusters.push(current);
+  return clusters;
+}
+
+function hexToRgba(hex, alpha) {
+  const clean = (hex || '#db2777').replace('#', '');
+  if (clean.length !== 6) return `rgba(219, 39, 119, ${alpha})`;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+export function renderWeekTimetable({
+  anchorDate,
+  appointments,
+  usersMap,
+  currentUser,
+  filterUid,
+  showCancelled,
+  onEdit,
+  onCancel,
+  onSlotClick
+}) {
+  const container = document.getElementById('week-timetable');
+  const periodLabel = document.getElementById('period-label');
+  if (!container || !periodLabel) return;
+
+  const weekDays = getWeekDays(anchorDate);
+  periodLabel.textContent = formatWeekRangeVN(weekDays);
+
+  const weekDateSet = new Set(weekDays.map((d) => d.dateStr));
+  const weekAppts = appointments
+    .filter((a) => weekDateSet.has(a.date))
+    .filter((a) => filterUid === 'ALL' || a.assigneeId === filterUid)
+    .filter((a) => showCancelled || a.status === 'active');
+
+  // Khung giờ mặc định 06:00 -> 21:00 (tự mở rộng nếu có lịch sớm/muộn hơn)
+  let minHour = 6;
+  let maxHour = 21;
+  for (const a of weekAppts) {
+    if (typeof a.startMin === 'number') {
+      minHour = Math.min(minHour, Math.floor(a.startMin / 60));
+    }
+    if (typeof a.endMin === 'number') {
+      maxHour = Math.max(maxHour, Math.ceil(a.endMin / 60));
+    }
+  }
+  timelineStartHour = minHour;
+  timelineEndHour = Math.min(24, Math.max(21, maxHour));
+
+  const totalHours = timelineEndHour - timelineStartHour;
+  const totalHeight = totalHours * PX_PER_HOUR;
+  const startOffsetMin = timelineStartHour * 60;
+
+  container.innerHTML = '';
+
+  // Hàng tiêu đề: Giờ | T2..CN
+  const header = document.createElement('div');
+  header.className = 'wt-header';
+
+  const corner = document.createElement('div');
+  corner.className = 'wt-corner';
+  corner.innerHTML = '<span>Buổi</span><span>(Thời gian)</span>';
+  header.appendChild(corner);
+
+  // Gom lịch theo từng ngày trước để hiển thị số lịch trên tiêu đề từng cột
+  const byDate = new Map();
+  for (const a of weekAppts) {
+    if (!byDate.has(a.date)) byDate.set(a.date, []);
+    byDate.get(a.date).push(a);
+  }
+
+  for (const day of weekDays) {
+    const holidayName = getExactHolidayLabel(day.dateStr);
+    const dayActiveCount = (byDate.get(day.dateStr) || []).filter((a) => a.status === 'active').length;
+
+    const head = document.createElement('div');
+    head.className = `wt-day-head ${day.isToday ? 'today' : ''} ${holidayName ? 'holiday' : ''}`.trim();
+    head.title = `Bấm để đặt lịch ngày ${day.dayLabel}`;
+    head.addEventListener('click', () => onSlotClick && onSlotClick(day.dateStr, 8));
+
+    const topMeta = document.createElement('div');
+    topMeta.className = 'wt-day-top-meta';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'wt-day-name';
+    nameEl.textContent = day.weekdayShort;
+    topMeta.appendChild(nameEl);
+
+    if (day.isToday) {
+      const todayBadge = document.createElement('span');
+      todayBadge.className = 'wt-today-pill';
+      todayBadge.textContent = 'Hôm nay';
+      topMeta.appendChild(todayBadge);
+    }
+
+    const dateEl = document.createElement('div');
+    dateEl.className = 'wt-day-date';
+    dateEl.textContent = day.dayLabel;
+
+    head.append(topMeta, dateEl);
+
+    if (holidayName) {
+      const hPill = document.createElement('div');
+      hPill.className = 'wt-holiday-pill';
+      hPill.textContent = holidayName;
+      head.appendChild(hPill);
+    } else if (dayActiveCount > 0) {
+      const cntEl = document.createElement('div');
+      cntEl.className = 'wt-day-count';
+      cntEl.textContent = `${dayActiveCount} lịch`;
+      head.appendChild(cntEl);
+    }
+
+    header.appendChild(head);
+  }
+
+  // Phần thân bảng: Cột giờ bên trái + 7 cột ngày
+  const body = document.createElement('div');
+  body.className = 'wt-body';
+  body.style.height = `${totalHeight}px`;
+
+  const timeCol = document.createElement('div');
+  timeCol.className = 'wt-time-col';
+  timeCol.style.height = `${totalHeight}px`;
+
+  // Thanh dọc đánh dấu buổi Sáng / Chiều / Tối ở cột trái
+  const brackets = [
+    { cls: 'morning', text: 'Sáng', from: Math.max(timelineStartHour, 5), to: Math.min(timelineEndHour, 12) },
+    { cls: 'afternoon', text: 'Chiều', from: Math.max(timelineStartHour, 12), to: Math.min(timelineEndHour, 18) },
+    { cls: 'evening', text: 'Tối', from: Math.max(timelineStartHour, 18), to: timelineEndHour }
+  ];
+  for (const br of brackets) {
+    if (br.to <= br.from) continue;
+    const el = document.createElement('div');
+    el.className = `wt-session-bracket ${br.cls}`;
+    el.style.top = `${(br.from - timelineStartHour) * PX_PER_HOUR + 4}px`;
+    el.style.height = `${(br.to - br.from) * PX_PER_HOUR - 8}px`;
+    const txt = document.createElement('span');
+    txt.className = 'wt-session-text';
+    txt.textContent = br.text;
+    el.appendChild(txt);
+    timeCol.appendChild(el);
+  }
+
+  for (let h = timelineStartHour; h < timelineEndHour; h++) {
+    const tick = document.createElement('div');
+    tick.className = `wt-hour-tick ${h === timelineStartHour ? 'first' : ''}`;
+    tick.style.top = `${(h - timelineStartHour) * PX_PER_HOUR}px`;
+    tick.textContent = `${String(h).padStart(2, '0')}:00`;
+    timeCol.appendChild(tick);
+  }
+  body.appendChild(timeCol);
+
+  for (const day of weekDays) {
+    const holidayName = getExactHolidayLabel(day.dateStr);
+    const col = document.createElement('div');
+    col.className = `wt-day-col ${day.isToday ? 'today' : ''} ${holidayName ? 'holiday' : ''}`.trim();
+    col.style.height = `${totalHeight}px`;
+    if (day.isToday) col.dataset.todayCol = '1';
+
+    for (let h = timelineStartHour; h < timelineEndHour; h++) {
+      const topPx = (h - timelineStartHour) * PX_PER_HOUR;
+      const line = document.createElement('div');
+      line.className = 'wt-grid-line';
+      line.style.top = `${topPx}px`;
+      col.appendChild(line);
+
+      const half = document.createElement('div');
+      half.className = 'wt-grid-half-line';
+      half.style.top = `${topPx + PX_PER_HOUR / 2}px`;
+      col.appendChild(half);
+    }
+
+    // Bấm vào ô trống của ngày đó -> đặt lịch đúng ngày & giờ đó
+    col.addEventListener('click', (e) => {
+      if (e.target.closest('.wt-event')) return;
+      if (!onSlotClick) return;
+      const rect = col.getBoundingClientRect();
+      const y = Math.max(0, e.clientY - rect.top);
+      const clickedHour = Math.min(22, Math.max(0, timelineStartHour + Math.floor(y / PX_PER_HOUR)));
+      onSlotClick(day.dateStr, clickedHour);
+    });
+
+    const clusters = groupOverlappingClusters(byDate.get(day.dateStr) || []);
+    if (clusters.length === 0) {
+      const emptyLabel = document.createElement('div');
+      emptyLabel.className = 'wt-empty-day';
+      emptyLabel.textContent = 'Lịch trống';
+      col.appendChild(emptyLabel);
+    }
+
+    for (const cluster of clusters) {
+      const firstStart = typeof cluster[0].startMin === 'number' ? cluster[0].startMin : 480;
+      const clusterKey = `${day.dateStr}_${firstStart}`;
+      let activeIdx = clusterIndexMap.get(clusterKey) || 0;
+      if (activeIdx >= cluster.length) activeIdx = 0;
+
+      const ev = document.createElement('div');
+      ev.setAttribute('role', 'button');
+      ev.tabIndex = 0;
+
+      const activeRanges = cluster
+        .filter((a) => a.status !== 'cancelled')
+        .map((a) => [typeof a.startMin === 'number' ? a.startMin : 480, typeof a.endMin === 'number' ? a.endMin : 540]);
+      ev.dataset.activeRanges = JSON.stringify(activeRanges);
+
+      const renderActiveCard = () => {
+        const appt = cluster[activeIdx];
+        const owner = usersMap.get(appt.assigneeId);
+        const ownerColor = owner?.color || '#db2777';
+        const ownerName = owner?.name || 'Thành viên';
+        const isCancelled = appt.status === 'cancelled';
+
+        const startMin = typeof appt.startMin === 'number' ? appt.startMin : 480;
+        const endMin = typeof appt.endMin === 'number' ? appt.endMin : startMin + 60;
+        const topPx = Math.max(0, startMin - startOffsetMin);
+        const heightPx = Math.max(44, endMin - startMin);
+
+        ev.className = `wt-event ${isCancelled ? 'cancelled' : ''} ${cluster.length > 1 ? 'wt-event-stacked' : ''}`;
+        ev.style.top = `${topPx}px`;
+        ev.style.height = `${heightPx}px`;
+        ev.style.left = '2px';
+        ev.style.width = 'calc(100% - 4px)';
+        ev.style.borderLeftColor = ownerColor;
+        ev.style.backgroundColor = hexToRgba(ownerColor, isCancelled ? 0.08 : 0.16);
+        ev.innerHTML = '';
+
+        if (cluster.length > 1) {
+          const overlapBar = document.createElement('div');
+          overlapBar.className = 'wt-overlap-bar';
+
+          const warnBadge = document.createElement('span');
+          warnBadge.className = 'wt-overlap-badge';
+          warnBadge.append(createIcon('warning', 'ms-xs'), ` Trùng (${cluster.length})`);
+
+          const swapBtn = document.createElement('button');
+          swapBtn.type = 'button';
+          swapBtn.className = 'wt-swap-btn';
+          swapBtn.title = 'Chuyển đổi qua lại giữa các lịch trùng giờ';
+          swapBtn.append(createIcon('swap_horiz', 'ms-sm'), ` ${activeIdx + 1}/${cluster.length}`);
+          swapBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            activeIdx = (activeIdx + 1) % cluster.length;
+            clusterIndexMap.set(clusterKey, activeIdx);
+            renderActiveCard();
+          });
+
+          overlapBar.append(warnBadge, swapBtn);
+          ev.appendChild(overlapBar);
+        }
+
+        const titleWrap = document.createElement('div');
+        titleWrap.className = 'wt-event-title-wrap';
+        titleWrap.appendChild(createAvatar(owner || { name: ownerName, color: ownerColor }, 'avatar-xs'));
+
+        const title = document.createElement('div');
+        title.className = 'wt-event-title';
+        title.textContent = `${appt.customerName}${isCancelled ? ' (Huỷ)' : ''}`;
+        titleWrap.appendChild(title);
+
+        const timeRow = document.createElement('div');
+        timeRow.className = 'wt-event-row wt-event-row-icon';
+        timeRow.append(createIcon('schedule', 'ms-xs'), `${appt.startTime} - ${appt.endTime}`);
+
+        ev.append(titleWrap, timeRow);
+
+        if (heightPx >= 62) {
+          const serviceRow = document.createElement('div');
+          serviceRow.className = 'wt-event-row wt-event-row-icon';
+          serviceRow.append(createIcon('brush', 'ms-xs'), appt.service);
+          ev.appendChild(serviceRow);
+        }
+        if (heightPx >= 80) {
+          const locRow = document.createElement('div');
+          locRow.className = 'wt-event-row wt-event-row-icon';
+          locRow.append(createIcon('location_on', 'ms-xs'), appt.location);
+          ev.appendChild(locRow);
+        }
+        if (heightPx >= 98) {
+          const ownerRow = document.createElement('div');
+          ownerRow.className = 'wt-event-row wt-event-row-icon';
+          const priceText = appt.price ? ` · ${formatVND(appt.price)}` : '';
+          ownerRow.append(createIcon('person', 'ms-xs'), `${ownerName}${priceText}`);
+          ev.appendChild(ownerRow);
+        }
+      };
+
+      ev.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const currentAppt = cluster[activeIdx];
+        const peers = cluster.filter((a) => a.id !== currentAppt.id);
+        openDetailModal(currentAppt, usersMap, currentUser, onEdit, onCancel, peers);
+      });
+
+      renderActiveCard();
+      col.appendChild(ev);
+    }
+
+    body.appendChild(col);
+  }
+
+  container.append(header, body);
+  updateCurrentTimeLine();
+
+  // Trên điện thoại, tự cuộn ngang tới cột Hôm nay 1 lần đầu để không làm giật khi người dùng đang tự cuộn
+  if (!didAutoScrollTodayMobile && typeof window !== 'undefined' && window.innerWidth < 768) {
+    const wrapper = document.getElementById('week-timetable-view');
+    const todayHead = container.querySelector('.wt-day-head.today');
+    if (wrapper && todayHead) {
+      didAutoScrollTodayMobile = true;
+      const targetLeft = Math.max(0, todayHead.offsetLeft - 62);
+      wrapper.scrollTo({ left: targetLeft, behavior: 'auto' });
+    }
+  }
+}
+
+/**
+ * Chỉ vẽ thanh đỏ chạy ngang toàn bảng (Asia/Ho_Chi_Minh) khi tuần đang xem có ít nhất 1 lịch làm đang diễn ra ở giờ hiện tại.
+ * Nếu không có lịch làm vào giờ hiện tại thì không hiện thanh đỏ.
+ */
+export function updateCurrentTimeLine() {
+  const existingLine = document.getElementById('current-time-line');
+  if (existingLine) existingLine.remove();
+
+  const body = document.querySelector('#week-timetable .wt-body');
+  if (!body) return;
+
+  const { minutes, label } = getCurrentTimeVN();
+  const events = [...document.querySelectorAll('#week-timetable .wt-event')];
+  const hasActiveNow = events.some((ev) => {
+    try {
+      const ranges = JSON.parse(ev.dataset.activeRanges || '[]');
+      return ranges.some(([s, e]) => minutes >= s && minutes <= e);
+    } catch (_) {
+      return false;
+    }
+  });
+
+  if (!hasActiveNow) return;
+
+  const startMin = timelineStartHour * 60;
+  const endMin = timelineEndHour * 60;
+  if (minutes < startMin || minutes > endMin) return;
+
+  const line = document.createElement('div');
+  line.id = 'current-time-line';
+  line.className = 'current-time-line';
+  line.style.top = `${minutes - startMin}px`;
+
+  const dot = document.createElement('span');
+  dot.className = 'current-time-dot';
+
+  const badge = document.createElement('span');
+  badge.className = 'current-time-badge';
+  badge.textContent = label;
+
+  line.append(dot, badge);
+  body.appendChild(line);
+}
+
+export function scrollToTimelineHour(hour) {
+  const scroller = document.getElementById('day-appointments-list');
+  if (!scroller) return;
+  const targetTop = Math.max(0, (hour - timelineStartHour) * PX_PER_HOUR - 12);
+  scroller.scrollTo({ top: targetTop, behavior: 'smooth' });
+}
+
+export function scrollToCurrentTime() {
+  const { minutes } = getCurrentTimeVN();
+  const scroller = document.getElementById('day-appointments-list');
+  if (!scroller) return;
+  const targetTop = Math.max(0, minutes - timelineStartHour * 60 - 120);
+  scroller.scrollTo({ top: targetTop, behavior: 'smooth' });
+}
+
+/**
+ * Mở hộp thoại xem chi tiết lịch hẹn.
+ */
+export function openDetailModal(appt, usersMap, currentUser, onEdit, onCancel, overlappingPeers = []) {
+  const body = document.getElementById('detail-modal-body');
+  const actions = document.getElementById('detail-modal-actions');
+  if (!body || !actions) return;
+
+  const owner = usersMap.get(appt.assigneeId);
+  const ownerColor = owner?.color || '#db2777';
+  const ownerName = owner?.name || 'Thành viên';
+  const isCancelled = appt.status === 'cancelled';
+  const canModify =
+    !isCancelled &&
+    (currentUser.role === 'leader' || appt.assigneeId === currentUser.uid);
+
+  const session = getSessionLabel(appt.startMin || 0);
+
+  body.innerHTML = '';
+
+  if (overlappingPeers.length > 0) {
+    const warnBox = document.createElement('div');
+    warnBox.className = 'detail-overlap-warn';
+    const names = overlappingPeers
+      .map((p) => {
+        const pOwner = usersMap.get(p.assigneeId)?.name || 'Thành viên';
+        return `${pOwner} (${p.customerName}, ${p.startTime}–${p.endTime})`;
+      })
+      .join('; ');
+    warnBox.textContent = `⚠️ Đang trùng khung giờ với: ${names}`;
+    body.appendChild(warnBox);
+  }
+
+  const rows = [
+    { label: 'Người phụ trách', value: ownerName, icon: 'account_circle', ownerObj: owner || { name: ownerName, color: ownerColor } },
+    {
+      label: 'Thời gian',
+      icon: 'schedule',
+      value: `${formatFullDateVN(appt.date)} · ${appt.startTime} – ${appt.endTime} (Buổi ${session})`
+    },
+    { label: 'Trạng thái', icon: isCancelled ? 'cancel' : 'check_circle', value: isCancelled ? 'Đã huỷ' : 'Đang hoạt động' },
+    { label: 'Tên khách', icon: 'person', value: appt.customerName },
+    { label: 'Số điện thoại', icon: 'call', value: appt.customerPhone, tel: appt.customerPhone },
+    { label: 'Dịch vụ', icon: 'brush', value: appt.service },
+    { label: 'Giá tiền', icon: 'payments', value: formatVND(appt.price) },
+    { label: 'Địa điểm', icon: 'location_on', value: appt.location }
+  ];
+
+  if (isCancelled && appt.cancelReason) {
+    rows.push({ label: 'Lý do huỷ', icon: 'info', value: appt.cancelReason });
+  }
+
+  for (const r of rows) {
+    const rowEl = document.createElement('div');
+    rowEl.className = 'detail-row';
+
+    const lbl = document.createElement('span');
+    lbl.className = 'detail-label';
+    lbl.append(createIcon(r.icon, 'ms-xs'), ` ${r.label}`);
+
+    const val = document.createElement('span');
+    val.className = 'detail-value';
+
+    if (r.ownerObj) {
+      const badge = document.createElement('span');
+      badge.className = 'badge badge-assignee';
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = r.value;
+      badge.append(createAvatar(r.ownerObj, 'avatar-xs'), nameSpan);
+      val.appendChild(badge);
+    } else if (r.tel) {
+      const link = document.createElement('a');
+      link.href = `tel:${r.tel}`;
+      link.textContent = r.value;
+      val.appendChild(link);
+    } else {
+      val.textContent = r.value;
+    }
+
+    rowEl.append(lbl, val);
+    body.appendChild(rowEl);
+  }
+
+  actions.innerHTML = '';
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'btn btn-outline';
+  closeBtn.textContent = 'Đóng';
+  closeBtn.addEventListener('click', () => closeModal('detail-modal'));
+  actions.appendChild(closeBtn);
+
+  if (canModify) {
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'btn btn-primary';
+    editBtn.textContent = 'Sửa';
+    editBtn.addEventListener('click', () => {
+      closeModal('detail-modal');
+      onEdit(appt);
+    });
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn btn-danger-outline';
+    cancelBtn.textContent = 'Huỷ lịch';
+    cancelBtn.addEventListener('click', () => {
+      closeModal('detail-modal');
+      onCancel(appt);
+    });
+
+    actions.append(editBtn, cancelBtn);
+  }
+
+  openModal('detail-modal');
+}
+
+export function populateAssigneeSelect(users, currentUser, selectedUid) {
+  const select = document.getElementById('appt-assignee');
+  if (!select) return;
+  select.innerHTML = '';
+
+  const activeUsers = users.filter((u) => u.active !== false);
+
+  if (currentUser.role !== 'leader') {
+    const opt = document.createElement('option');
+    opt.value = currentUser.uid;
+    opt.textContent = `${currentUser.name} (Bạn)`;
+    select.appendChild(opt);
+    select.value = currentUser.uid;
+    select.disabled = true;
+    return;
+  }
+
+  select.disabled = false;
+  for (const u of activeUsers) {
+    const opt = document.createElement('option');
+    opt.value = u.uid;
+    opt.textContent = u.uid === currentUser.uid ? `${u.name} (Bạn)` : u.name;
+    select.appendChild(opt);
+  }
+  if (selectedUid) {
+    select.value = selectedUid;
+  }
+}
+
+export function renderTeamMembersList(users, currentUser, onUpdateMember, searchQuery = '') {
+  const container = document.getElementById('team-members-list');
+  const countBadge = document.getElementById('team-count-badge');
+  if (countBadge) countBadge.textContent = String(users.length);
+  if (!container) return;
+  container.innerHTML = '';
+
+  const q = (searchQuery || '').trim().toLowerCase();
+  const filtered = q
+    ? users.filter(
+        (u) =>
+          (u.name || '').toLowerCase().includes(q) ||
+          (u.email || '').toLowerCase().includes(q)
+      )
+    : users;
+
+  if (filtered.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.textContent = 'Không tìm thấy thành viên phù hợp.';
+    container.appendChild(empty);
+    return;
+  }
+
+  for (const u of filtered) {
+    const item = document.createElement('div');
+    item.className = `team-member-item ${u.active === false ? 'locked' : ''}`;
+
+    const info = document.createElement('div');
+    info.className = 'team-member-info';
+
+    const avatar = createAvatar(u, 'avatar-sm');
+
+    const colorInput = document.createElement('input');
+    colorInput.type = 'color';
+    colorInput.className = 'team-color-input';
+    colorInput.value = u.color || '#db2777';
+    colorInput.title = 'Đổi màu hiển thị';
+    colorInput.addEventListener('change', () => {
+      onUpdateMember(u.uid, { color: colorInput.value });
+    });
+
+    const text = document.createElement('div');
+    text.className = 'team-member-text';
+    const nameEl = document.createElement('div');
+    nameEl.className = 'team-member-name';
+    nameEl.textContent = `${u.name}${u.active === false ? ' (Đã khoá)' : ''}`;
+    const emailEl = document.createElement('div');
+    emailEl.className = 'team-member-email';
+    const emailPart = u.email ? `${u.email} · ` : '';
+    emailEl.textContent = `${emailPart}${u.role === 'leader' ? 'Trưởng nhóm' : 'Thành viên'}`;
+    text.append(nameEl, emailEl);
+
+    info.append(avatar, colorInput, text);
+
+    const controls = document.createElement('div');
+    controls.className = 'team-member-controls';
+
+    if (u.uid !== currentUser.uid) {
+      const roleBtn = document.createElement('button');
+      roleBtn.type = 'button';
+      roleBtn.className = 'btn btn-outline btn-sm';
+      roleBtn.textContent = u.role === 'leader' ? 'Hạ thành viên' : 'Lên trưởng nhóm';
+      roleBtn.addEventListener('click', () => {
+        onUpdateMember(u.uid, { role: u.role === 'leader' ? 'member' : 'leader' });
+      });
+
+      const toggleActiveBtn = document.createElement('button');
+      toggleActiveBtn.type = 'button';
+      toggleActiveBtn.className = 'btn btn-outline btn-sm';
+      toggleActiveBtn.textContent = u.active === false ? 'Mở khoá' : 'Khoá';
+      toggleActiveBtn.addEventListener('click', () => {
+        onUpdateMember(u.uid, { active: u.active === false });
+      });
+
+      controls.append(roleBtn, toggleActiveBtn);
+    }
+
+    item.append(info, controls);
+    container.appendChild(item);
+  }
+}
+
+export function formatVND(amount) {
+  const num = Number(amount) || 0;
+  return `${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(num)} đ`;
+}
+
+function isAppointmentFinished(appt, todayStr, nowMin) {
+  if (appt.status !== 'active') return false;
+  if (appt.date < todayStr) return true;
+  if (appt.date > todayStr) return false;
+  const endMin = typeof appt.endMin === 'number' ? appt.endMin : 0;
+  return endMin <= nowMin;
+}
+
+export function renderStatsView({
+  statsLabel,
+  appointments,
+  users,
+  usersMap,
+  currentUser
+}) {
+  const periodLabel = document.getElementById('period-label');
+  const summaryEl = document.getElementById('stats-summary');
+  const breakdownEl = document.getElementById('stats-breakdown');
+  if (!summaryEl || !breakdownEl) return;
+
+  if (periodLabel && statsLabel) {
+    periodLabel.textContent = statsLabel;
+  }
+
+  const todayStr = getTodayVN();
+  const nowMin = getCurrentTimeVN().minutes;
+
+  const isLeader = currentUser.role === 'leader';
+  const visibleAppts = isLeader
+    ? appointments
+    : appointments.filter((a) => a.assigneeId === currentUser.uid);
+
+  const activeAppts = visibleAppts.filter((a) => a.status === 'active');
+  const finishedAppts = activeAppts.filter((a) => isAppointmentFinished(a, todayStr, nowMin));
+  const pendingAppts = activeAppts.filter((a) => !isAppointmentFinished(a, todayStr, nowMin));
+  const cancelledAppts = visibleAppts.filter((a) => a.status === 'cancelled');
+  const totalRevenue = finishedAppts.reduce((sum, a) => sum + (Number(a.price) || 0), 0);
+
+  summaryEl.innerHTML = '';
+  const summaryCards = [
+    {
+      label: isLeader ? 'Tổng tiền đã hoàn thành' : 'Tổng tiền đã hoàn thành',
+      value: formatVND(totalRevenue)
+    },
+    {
+      label: 'Lịch đã kết thúc',
+      value: `${finishedAppts.length} lịch`
+    },
+    {
+      label: 'Lịch chưa kết thúc',
+      value: `${pendingAppts.length} lịch`
+    },
+    {
+      label: 'Số lịch đã huỷ',
+      value: `${cancelledAppts.length} lịch`
+    }
+  ];
+
+  for (const c of summaryCards) {
+    const card = document.createElement('div');
+    card.className = 'stats-card';
+    const lbl = document.createElement('span');
+    lbl.className = 'stats-card-label';
+    lbl.textContent = c.label;
+    const val = document.createElement('span');
+    val.className = 'stats-card-value';
+    val.textContent = c.value;
+    card.append(lbl, val);
+    summaryEl.appendChild(card);
+  }
+
+  breakdownEl.innerHTML = '';
+  const title = document.createElement('h3');
+  title.className = 'stats-section-title';
+  title.textContent = isLeader ? 'Doanh thu theo từng thành viên (chỉ tính lịch đã kết thúc)' : 'Chi tiết lịch của bạn';
+  breakdownEl.appendChild(title);
+
+  if (isLeader) {
+    const statsByUid = new Map();
+    for (const u of users) {
+      statsByUid.set(u.uid, {
+        uid: u.uid,
+        name: u.name || u.email || 'Thành viên',
+        color: u.color || '#db2777',
+        avatarUrl: u.avatarUrl || '',
+        finishedCount: 0,
+        pendingCount: 0,
+        cancelledCount: 0,
+        total: 0
+      });
+    }
+
+    for (const a of visibleAppts) {
+      if (!statsByUid.has(a.assigneeId)) {
+        const owner = usersMap.get(a.assigneeId);
+        statsByUid.set(a.assigneeId, {
+          uid: a.assigneeId,
+          name: owner?.name || 'Thành viên',
+          color: owner?.color || '#db2777',
+          avatarUrl: owner?.avatarUrl || '',
+          finishedCount: 0,
+          pendingCount: 0,
+          cancelledCount: 0,
+          total: 0
+        });
+      }
+      const entry = statsByUid.get(a.assigneeId);
+      if (a.status === 'cancelled') {
+        entry.cancelledCount += 1;
+      } else if (isAppointmentFinished(a, todayStr, nowMin)) {
+        entry.finishedCount += 1;
+        entry.total += Number(a.price) || 0;
+      } else {
+        entry.pendingCount += 1;
+      }
+    }
+
+    const rows = [...statsByUid.values()].sort((a, b) => b.total - a.total);
+    if (rows.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.textContent = 'Chưa có dữ liệu thành viên.';
+      breakdownEl.appendChild(empty);
+      return;
+    }
+
+    for (const r of rows) {
+      const row = document.createElement('div');
+      row.className = 'stats-member-row';
+      row.style.borderLeftColor = r.color;
+
+      const leftWrap = document.createElement('div');
+      leftWrap.style.display = 'flex';
+      leftWrap.style.alignItems = 'center';
+      leftWrap.style.gap = '10px';
+      leftWrap.appendChild(createAvatar(r, 'avatar-md'));
+
+      const left = document.createElement('div');
+      left.className = 'stats-member-left';
+      const nameEl = document.createElement('div');
+      nameEl.className = 'stats-member-name';
+      nameEl.textContent = r.name;
+      const metaEl = document.createElement('div');
+      metaEl.className = 'stats-member-meta';
+      metaEl.textContent = `${r.finishedCount} đã xong · ${r.pendingCount} chưa xong · ${r.cancelledCount} đã huỷ`;
+      left.append(nameEl, metaEl);
+      leftWrap.appendChild(left);
+
+      const amt = document.createElement('div');
+      amt.className = 'stats-member-amount';
+      amt.textContent = formatVND(r.total);
+
+      row.append(leftWrap, amt);
+      breakdownEl.appendChild(row);
+    }
+  } else {
+    if (activeAppts.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.textContent = 'Không có lịch hoạt động trong khoảng thời gian này.';
+      breakdownEl.appendChild(empty);
+      return;
+    }
+
+    for (const a of activeAppts) {
+      const done = isAppointmentFinished(a, todayStr, nowMin);
+      const row = document.createElement('div');
+      row.className = 'stats-member-row';
+      row.style.borderLeftColor = currentUser.color || '#db2777';
+
+      const left = document.createElement('div');
+      left.className = 'stats-member-left';
+      const nameEl = document.createElement('div');
+      nameEl.className = 'stats-member-name';
+      nameEl.textContent = `${a.date} (${a.startTime}–${a.endTime}) · ${a.customerName}`;
+      const metaEl = document.createElement('div');
+      metaEl.className = 'stats-member-meta';
+      metaEl.textContent = `${a.service} · ${a.location} · ${done ? 'Đã hoàn thành' : 'Chưa kết thúc (chưa cộng tiền)'}`;
+      left.append(nameEl, metaEl);
+
+      const amt = document.createElement('div');
+      amt.className = 'stats-member-amount';
+      amt.textContent = done ? formatVND(a.price) : `(${formatVND(a.price)})`;
+
+      row.append(left, amt);
+      breakdownEl.appendChild(row);
+    }
+  }
+}
