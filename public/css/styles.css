@@ -2553,6 +2553,7 @@ body.modal-open .week-timetable-wrapper {
     max-width: 100%;
     overflow-x: auto;
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
 }
 
@@ -2663,8 +2664,17 @@ body.modal-open .week-timetable-wrapper {
 }
 
 :root[data-theme="dark"] .profile-role-badge,
-:root[data-theme="dark"] .profile-avatar-edit {
+:root[data-theme="dark"] .profile-avatar-edit,
+:root[data-theme="dark"] .icon-btn {
   background: #0f172a;
+  color: var(--text);
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .profile-close-btn {
+  background: rgba(15, 23, 42, 0.85);
+  color: #f8fafc;
+  border-color: var(--border);
 }
 
 :root[data-theme="dark"] .team-member-item:hover {
@@ -2781,4 +2791,26 @@ body.modal-open .week-timetable-wrapper {
   .anim-slide-prev {
     animation: none !important;
   }
+}
+
+/* Tránh dính trạng thái :hover khi chạm tab trên điện thoại */
+@media (hover: none) {
+  .view-switch-btn:hover:not(.active),
+  .btn-ghost:hover,
+  .btn-outline:hover:not(:disabled),
+  .icon-btn:hover,
+  .wt-day-head:hover:not(.today) {
+    background: inherit;
+    color: inherit;
+    border-color: inherit;
+  }
+
+  .view-switch-btn.active:hover {
+    background: var(--primary);
+    color: #fff;
+  }
+}
+
+.view-switch-btn:active {
+  transform: none;
 }

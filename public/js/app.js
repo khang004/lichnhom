@@ -424,8 +424,6 @@ function bindEvents() {
     const savedTheme = localStorage.getItem(THEME_PREF_KEY);
     if (savedTheme === 'dark' || savedTheme === 'light') {
       initialTheme = savedTheme;
-    } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-      initialTheme = 'dark';
     }
   } catch (_) {}
   applyTheme(initialTheme);
@@ -568,12 +566,12 @@ function bindEvents() {
     ghost.classList.remove('anim-slide-next', 'anim-slide-prev');
     ghost.classList.add('anim-ghost', direction === 'prev' ? 'anim-ghost-out-right' : 'anim-ghost-out-left');
     ghost.style.top = `${el.offsetTop}px`;
+    ghost.style.left = `${-parent.scrollLeft}px`;
+    ghost.style.width = `${el.offsetWidth}px`;
     ghost.style.height = `${el.offsetHeight}px`;
     if (getComputedStyle(parent).position === 'static') {
       parent.style.position = 'relative';
     }
-    const prevOverflowX = parent.style.overflowX;
-    parent.style.overflowX = 'hidden';
 
     updateFn();
 
@@ -586,7 +584,6 @@ function bindEvents() {
     setTimeout(() => {
       ghost.remove();
       el.classList.remove('anim-slide-next', 'anim-slide-prev');
-      parent.style.overflowX = prevOverflowX;
     }, 320);
   }
 
