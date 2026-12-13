@@ -944,7 +944,7 @@ export function populateAssigneeSelect(users, currentUser, selectedUid) {
   }
 }
 
-export function renderTeamMembersList(users, currentUser, onUpdateMember, searchQuery = '') {
+export function renderTeamMembersList(users, currentUser, onUpdateMember, searchQuery = '', onRemoveMember = null) {
   const container = document.getElementById('team-members-list');
   const countBadge = document.getElementById('team-count-badge');
   if (countBadge) countBadge.textContent = String(users.length);
@@ -1026,7 +1026,17 @@ export function renderTeamMembersList(users, currentUser, onUpdateMember, search
         onUpdateMember(u.uid, { active: u.active === false });
       });
 
-      controls.append(roleBtn, toggleActiveBtn);
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'btn btn-danger btn-sm';
+      removeBtn.textContent = 'Xóa';
+      removeBtn.addEventListener('click', () => {
+        if (typeof onRemoveMember === 'function') {
+          onRemoveMember(u);
+        }
+      });
+
+      controls.append(roleBtn, toggleActiveBtn, removeBtn);
     }
 
     item.append(info, controls);

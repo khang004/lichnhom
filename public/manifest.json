@@ -1,7 +1,7 @@
 {
   "name": "Lịch Nhóm",
   "short_name": "Lịch Nhóm",
-  "description": "Ứng dụng đặt và quản lý lịch Makeup nội bộ theo thời gian thực cho nhóm.",
+  "description": "Ứng dụng đặt và quản lý lịch làm việc theo thời gian thực cho nhóm.",
   "lang": "vi",
   "start_url": ".",
   "scope": ".",

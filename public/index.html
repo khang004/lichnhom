@@ -437,6 +437,10 @@
             <input id="team-search-input" type="search" class="team-search-input" placeholder="Tìm theo tên hoặc email..." />
           </div>
           <div id="team-members-list" class="team-members-list"></div>
+          <div id="team-danger-actions" class="modal-actions" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+            <button id="btn-leave-group" type="button" class="btn btn-danger btn-sm hidden">Rời nhóm</button>
+            <button id="btn-disband-group" type="button" class="btn btn-danger btn-sm hidden">Giải tán nhóm</button>
+          </div>
         </section>
       </div>
     </div>
@@ -547,6 +551,23 @@
       <div class="modal-actions">
         <button type="button" class="btn btn-outline" data-close-modal="install-modal">Đóng</button>
         <button id="btn-install-prompt" type="button" class="btn btn-primary hidden">Cài đặt ngay</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Xác nhận (thay thế confirm/alert) -->
+  <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+    <div class="modal-sheet modal-sheet-sm">
+      <div class="modal-header">
+        <h3 id="confirm-modal-title">Xác nhận</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="confirm-modal" aria-label="Đóng">✕</button>
+      </div>
+      <div class="detail-body">
+        <p id="confirm-modal-message" style="margin:0;line-height:1.5;"></p>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-confirm-cancel" type="button" class="btn btn-outline">Hủy</button>
+        <button id="btn-confirm-ok" type="button" class="btn btn-danger">Xác nhận</button>
       </div>
     </div>
   </div>

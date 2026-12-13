@@ -14,6 +14,7 @@ import {
   getDoc,
   setDoc,
   updateDoc,
+  deleteDoc,
   query,
   where,
   orderBy,
@@ -535,6 +536,49 @@ export async function updateTeamMember(uid, updates) {
     ...updates,
     updatedAt: serverTimestamp()
   });
+}
+
+export async function leaveGroup(uid) {
+  await updateDoc(doc(db, 'users', uid), {
+    groupId: '',
+    groupName: '',
+    role: 'member',
+    updatedAt: serverTimestamp()
+  });
+}
+
+export async function removeMemberFromGroup(uid) {
+  await updateDoc(doc(db, 'users', uid), {
+    groupId: '',
+    groupName: '',
+    role: 'member',
+    updatedAt: serverTimestamp()
+  });
+}
+
+export async function disbandGroup(groupId, users = []) {
+  const leaderUid = auth.currentUser?.uid;
+  for (const u of users) {
+    if (u && u.uid && u.uid !== leaderUid) {
+      await updateDoc(doc(db, 'users', u.uid), {
+        groupId: '',
+        groupName: '',
+        role: 'member',
+        updatedAt: serverTimestamp()
+      });
+    }
+  }
+  if (groupId) {
+    await deleteDoc(doc(db, 'groups', groupId));
+  }
+  if (leaderUid) {
+    await updateDoc(doc(db, 'users', leaderUid), {
+      groupId: '',
+      groupName: '',
+      role: 'member',
+      updatedAt: serverTimestamp()
+    });
+  }
 }
 
 export async function updateOwnProfile(uid, { name, color, avatarUrl, newPassword }) {

@@ -13,7 +13,10 @@ import {
   subscribeUsers,
   updateAppointment,
   updateOwnProfile,
-  updateTeamMember
+  updateTeamMember,
+  leaveGroup,
+  removeMemberFromGroup,
+  disbandGroup
 } from './firebase-service.js';
 
 const SAVED_LOGIN_KEY = 'makeup_saved_login';
@@ -1295,8 +1298,90 @@ function bindEvents() {
     document.getElementById('team-group-name').textContent = state.currentUser?.groupName || 'Nhóm của bạn';
     document.getElementById('team-invite-code').textContent = state.currentUser?.groupId || '---';
     switchTeamTab('list');
-    renderTeamMembersList(state.users, state.currentUser, handleUpdateMember, '');
+    const isLeader = state.currentUser?.role === 'leader';
+    document.getElementById('btn-leave-group')?.classList.toggle('hidden', isLeader);
+    document.getElementById('btn-disband-group')?.classList.toggle('hidden', !isLeader);
+    renderTeamMembersList(state.users, state.currentUser, handleUpdateMember, '', handleRemoveMember);
     openModal('team-modal');
+  });
+
+  function askConfirm(title, message, okLabel = 'Xác nhận') {
+    return new Promise((resolve) => {
+      const modal = document.getElementById('confirm-modal');
+      const titleEl = document.getElementById('confirm-modal-title');
+      const msgEl = document.getElementById('confirm-modal-message');
+      const okBtn = document.getElementById('btn-confirm-ok');
+      const cancelBtn = document.getElementById('btn-confirm-cancel');
+      if (!modal || !okBtn || !cancelBtn) {
+        resolve(false);
+        return;
+      }
+      if (titleEl) titleEl.textContent = title;
+      if (msgEl) msgEl.textContent = message;
+      okBtn.textContent = okLabel;
+
+      const cleanup = (result) => {
+        okBtn.removeEventListener('click', onOk);
+        cancelBtn.removeEventListener('click', onCancel);
+        closeModal('confirm-modal');
+        resolve(result);
+      };
+      const onOk = () => cleanup(true);
+      const onCancel = () => cleanup(false);
+      okBtn.addEventListener('click', onOk);
+      cancelBtn.addEventListener('click', onCancel);
+      openModal('confirm-modal');
+    });
+  }
+
+  async function handleRemoveMember(member) {
+    if (!member?.uid) return;
+    const ok = await askConfirm('Xóa thành viên', `Bạn có chắc muốn xóa "${member.name}" khỏi nhóm?`, 'Xóa');
+    if (!ok) return;
+    try {
+      await removeMemberFromGroup(member.uid);
+      showToast(`Đã xóa ${member.name} khỏi nhóm.`, 'success');
+    } catch (err) {
+      showToast(err.message || 'Không thể xóa thành viên.', 'error');
+    }
+  }
+
+  document.getElementById('btn-leave-group')?.addEventListener('click', async () => {
+    const user = state.currentUser;
+    if (!user?.uid || !user?.groupId) return;
+    const ok = await askConfirm('Rời nhóm', `Bạn có chắc muốn rời khỏi nhóm "${user.groupName || user.groupId}"?`, 'Rời nhóm');
+    if (!ok) return;
+    try {
+      await leaveGroup(user.uid);
+      closeModal('team-modal');
+      clearSubscriptions();
+      state.currentUser = { ...user, groupId: '', groupName: '', role: 'member' };
+      state.users = [];
+      state.appointments = [];
+      refreshAllViews();
+      showToast('Đã rời nhóm.', 'success');
+    } catch (err) {
+      showToast(err.message || 'Không thể rời nhóm.', 'error');
+    }
+  });
+
+  document.getElementById('btn-disband-group')?.addEventListener('click', async () => {
+    const user = state.currentUser;
+    if (!user?.uid || !user?.groupId || user.role !== 'leader') return;
+    const ok = await askConfirm('Giải tán nhóm', `Bạn có chắc muốn giải tán nhóm "${user.groupName || user.groupId}"? Tất cả thành viên sẽ bị đưa ra khỏi nhóm.`, 'Giải tán');
+    if (!ok) return;
+    try {
+      await disbandGroup(user.groupId, state.users);
+      closeModal('team-modal');
+      clearSubscriptions();
+      state.currentUser = { ...user, groupId: '', groupName: '', role: 'member' };
+      state.users = [];
+      state.appointments = [];
+      refreshAllViews();
+      showToast('Đã giải tán nhóm.', 'success');
+    } catch (err) {
+      showToast(err.message || 'Không thể giải tán nhóm.', 'error');
+    }
   });
 
   document.getElementById('btn-copy-invite-code').addEventListener('click', async () => {
@@ -1474,5 +1559,19 @@ function bootstrap() {
     }
   });
 }
+
+// Chặn phím tắt mở DevTools (F12, Ctrl+Shift+I/J/C/M, Ctrl+U) và chuột phải
+document.addEventListener('contextmenu', (e) => e.preventDefault());
+document.addEventListener('keydown', (e) => {
+  const key = (e.key || '').toUpperCase();
+  const ctrlOrCmd = e.ctrlKey || e.metaKey;
+  if (
+    key === 'F12' ||
+    (ctrlOrCmd && e.shiftKey && ['I', 'J', 'C', 'M'].includes(key)) ||
+    (ctrlOrCmd && key === 'U')
+  ) {
+    e.preventDefault();
+  }
+});
 
 bootstrap();

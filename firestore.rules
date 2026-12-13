@@ -46,7 +46,7 @@ service cloud.firestore {
         && request.resource.data.name.size() > 0
         && request.resource.data.createdBy == request.auth.uid;
       allow update: if isLeader() && userData().groupId == groupCode;
-      allow delete: if false;
+      allow delete: if isLeader() && userData().groupId == groupCode;
     }
 
     // Hồ sơ thành viên (chỉ đọc/quản lý trong cùng groupId)
@@ -55,6 +55,19 @@ service cloud.firestore {
         && (request.auth.uid == userId || (isActiveUser() && resource.data.groupId == userData().groupId));
 
       allow create: if (isLeader() && request.resource.data.groupId == userData().groupId)
+        || (
+          isActiveUser()
+          && request.auth.uid == userId
+          && resource.data.role != 'leader'
+          && request.resource.data.groupId == ''
+          && request.resource.data.role == 'member'
+        )
+        || (
+          isLeader()
+          && resource.data.groupId == userData().groupId
+          && request.resource.data.groupId == ''
+          && request.resource.data.role == 'member'
+        )
         || (
           isSignedIn()
           && request.auth.uid == userId
@@ -79,6 +92,19 @@ service cloud.firestore {
           && request.resource.data.role == resource.data.role
           && request.resource.data.active == resource.data.active
           && request.resource.data.email == resource.data.email
+        )
+        || (
+          isActiveUser()
+          && request.auth.uid == userId
+          && resource.data.role != 'leader'
+          && request.resource.data.groupId == ''
+          && request.resource.data.role == 'member'
+        )
+        || (
+          isLeader()
+          && resource.data.groupId == userData().groupId
+          && request.resource.data.groupId == ''
+          && request.resource.data.role == 'member'
         )
         || (
           isSignedIn()

@@ -825,6 +825,7 @@ html, body {
   box-shadow: var(--shadow-md);
   max-width: calc(100vw - 32px);
   text-align: center;
+  pointer-events: none;
 }
 
 .toast.error {
@@ -2980,5 +2981,9 @@ body.modal-open .week-timetable-wrapper {
 @media (max-width: 767px) {
   .week-timetable {
     padding-right: 6px;
+  }
+  .toast {
+    top: calc(12px + env(safe-area-inset-top));
+    bottom: auto;
   }
 }
