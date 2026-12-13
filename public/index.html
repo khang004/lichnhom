@@ -527,9 +527,12 @@
   <!-- Modal Hướng dẫn cài App về điện thoại (Android & iOS) -->
   <div id="install-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="install-modal-title">
     <div class="modal-sheet modal-sheet-sm">
-      <div class="modal-header">
-        <h3 id="install-modal-title">Cài app về điện thoại</h3>
-        <button type="button" class="icon-btn modal-close" data-close-modal="install-modal" aria-label="Đóng">✕</button>
+      <div class="modal-header" style="justify-content:center;position:relative;border-bottom:none;padding-bottom:4px;">
+        <div style="display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;">
+          <img src="./icons/icon-192.png" alt="Lịch Nhóm" style="width:72px;height:72px;border-radius:18px;box-shadow:0 8px 20px rgba(214,31,105,0.22);" />
+          <h3 id="install-modal-title" style="margin:0;">Cài app về điện thoại</h3>
+        </div>
+        <button type="button" class="icon-btn modal-close" data-close-modal="install-modal" aria-label="Đóng" style="position:absolute;right:16px;top:16px;">✕</button>
       </div>
       <div class="detail-body">
         <div class="detail-row">

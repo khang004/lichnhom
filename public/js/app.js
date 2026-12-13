@@ -481,6 +481,7 @@ function bindEvents() {
   });
   document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
     backdrop.addEventListener('click', (e) => {
+      if (backdrop.dataset.locked === '1') return;
       if (e.target === backdrop) closeModal(backdrop.id);
     });
   });
@@ -548,6 +549,23 @@ function bindEvents() {
 
   if (!isStandalone && isMobileOrSafari) {
     installBtn.classList.remove('hidden');
+    const installModal = document.getElementById('install-modal');
+    const installTitle = document.getElementById('install-modal-title');
+    if (installTitle) installTitle.textContent = 'Cài app để sử dụng';
+    installModal?.querySelectorAll('[data-close-modal="install-modal"]').forEach((el) => {
+      el.classList.add('hidden');
+    });
+    if (installModal) {
+      installModal.dataset.locked = '1';
+      installModal.style.background = 'var(--bg, #f5f8fc)';
+      installModal.classList.remove('hidden');
+      document.documentElement.style.overflow = 'hidden';
+      document.body.style.overflow = 'hidden';
+      const appScreen = document.getElementById('app-screen');
+      const loginScreen = document.getElementById('login-screen');
+      if (appScreen) appScreen.style.display = 'none';
+      if (loginScreen) loginScreen.style.display = 'none';
+    }
   }
 
   window.addEventListener('beforeinstallprompt', (e) => {
