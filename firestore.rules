@@ -15,41 +15,90 @@ service cloud.firestore {
     }
 
     function isActiveUser() {
-      return isSignedIn() && userExists() && userData().active != false;
+      return isSignedIn()
+        && userExists()
+        && userData().active != false
+        && userData().groupId is string
+        && userData().groupId.size() > 0;
     }
 
     function isLeader() {
       return isActiveUser() && userData().role == 'leader';
     }
 
-    // Hồ sơ thành viên nhóm
-    match /users/{userId} {
-      allow read: if isSignedIn() && (request.auth.uid == userId || isActiveUser());
-      allow create: if isLeader()
-        || (
-          isSignedIn()
-          && request.auth.uid == userId
-          && request.resource.data.role == 'member'
-          && request.resource.data.active == true
-          && request.resource.data.name is string
-          && request.resource.data.name.size() > 0
-        );
-      allow update: if isLeader()
-        || (
-          isActiveUser()
-          && request.auth.uid == userId
-          && request.resource.data.role == resource.data.role
-          && request.resource.data.active == resource.data.active
-          && request.resource.data.email == resource.data.email
-        );
+    function groupExists(code) {
+      return exists(/databases/$(database)/documents/groups/$(code));
+    }
+
+    function isGroupCreator(code) {
+      return groupExists(code) && get(/databases/$(database)/documents/groups/$(code)).data.createdBy == request.auth.uid;
+    }
+
+    // Nhóm làm việc & mã mời (chỉ kiểm tra theo đúng mã, không cho list toàn bộ)
+    match /groups/{groupCode} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && !groupExists(groupCode)
+        && groupCode.matches('^[A-Z0-9-]{4,20}$')
+        && request.resource.data.code == groupCode
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isLeader() && userData().groupId == groupCode;
       allow delete: if false;
     }
 
-    // Lịch hẹn Makeup (không bao giờ cho phép xoá, chỉ huỷ bằng status = 'cancelled')
+    // Hồ sơ thành viên (chỉ đọc/quản lý trong cùng groupId)
+    match /users/{userId} {
+      allow read: if isSignedIn()
+        && (request.auth.uid == userId || (isActiveUser() && resource.data.groupId == userData().groupId));
+
+      allow create: if (isLeader() && request.resource.data.groupId == userData().groupId)
+        || (
+          isSignedIn()
+          && request.auth.uid == userId
+          && request.resource.data.active == true
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && (
+            (request.resource.data.role == 'member' && (!('groupId' in request.resource.data) || request.resource.data.groupId == '' || groupExists(request.resource.data.groupId)))
+            || (request.resource.data.role == 'leader' && request.resource.data.groupId is string && isGroupCreator(request.resource.data.groupId))
+          )
+        );
+
+      allow update: if (
+          isLeader()
+          && resource.data.groupId == userData().groupId
+          && request.resource.data.groupId == userData().groupId
+        )
+        || (
+          isActiveUser()
+          && request.auth.uid == userId
+          && request.resource.data.groupId == resource.data.groupId
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.active == resource.data.active
+          && request.resource.data.email == resource.data.email
+        )
+        || (
+          isSignedIn()
+          && request.auth.uid == userId
+          && (!('groupId' in resource.data) || resource.data.groupId == '')
+          && (
+            (request.resource.data.role == 'member' && (!('groupId' in request.resource.data) || request.resource.data.groupId == '' || groupExists(request.resource.data.groupId)))
+            || (request.resource.data.role == 'leader' && request.resource.data.groupId is string && isGroupCreator(request.resource.data.groupId))
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // Lịch hẹn (tách biệt hoàn toàn theo groupId, không cho phép xoá)
     match /appointments/{apptId} {
-      allow read: if isActiveUser();
+      allow read: if isActiveUser() && resource.data.groupId == userData().groupId;
 
       allow create: if isActiveUser()
+        && request.resource.data.groupId == userData().groupId
         && request.resource.data.status == 'active'
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.startMin is int
@@ -58,6 +107,8 @@ service cloud.firestore {
         && (isLeader() || request.resource.data.assigneeId == request.auth.uid);
 
       allow update: if isActiveUser()
+        && resource.data.groupId == userData().groupId
+        && request.resource.data.groupId == resource.data.groupId
         && (isLeader() || (resource.data.assigneeId == request.auth.uid && request.resource.data.assigneeId == request.auth.uid))
         && request.resource.data.createdBy == resource.data.createdBy
         && (
@@ -74,11 +125,17 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Khoá khung giờ theo từng người + từng ngày để transaction chống trùng giờ
+    // Khoá khung giờ theo người + ngày (tách biệt theo groupId)
     match /dayLocks/{lockId} {
-      allow read: if isActiveUser();
+      allow read: if isActiveUser()
+        && (
+          resource == null
+          || !('groupId' in resource.data)
+          || resource.data.groupId == userData().groupId
+        );
 
       allow create, update: if isActiveUser()
+        && request.resource.data.groupId == userData().groupId
         && (
           isLeader()
           || (

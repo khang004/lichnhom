@@ -107,6 +107,37 @@
     </div>
   </main>
 
+  <!-- Modal Tạo hoặc Tham gia nhóm (hiện khi bấm từ thông báo trên lịch) -->
+  <div id="group-setup-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="group-setup-title">
+    <div class="modal-sheet modal-sheet-sm">
+      <div class="modal-header">
+        <h3 id="group-setup-title">Tạo hoặc tham gia nhóm</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="group-setup-modal" aria-label="Đóng">✕</button>
+      </div>
+
+      <div class="view-switch auth-tabs" role="group" aria-label="Tạo hoặc tham gia nhóm">
+        <button id="btn-setup-mode-create" type="button" class="view-switch-btn active">Tạo nhóm mới</button>
+        <button id="btn-setup-mode-join" type="button" class="view-switch-btn">Nhập mã mời</button>
+      </div>
+
+      <form id="group-setup-form" class="form-stack">
+        <div id="setup-create-box" class="form-group">
+          <label for="setup-group-name">Tên nhóm mới (bạn sẽ là Trưởng nhóm)</label>
+          <input id="setup-group-name" type="text" placeholder="VD: Nhóm Makeup, Nhóm Chụp Ảnh..." />
+        </div>
+        <div id="setup-join-box" class="form-group hidden">
+          <label for="setup-invite-code">Mã mời nhóm (do Trưởng nhóm gửi)</label>
+          <input id="setup-invite-code" type="text" placeholder="VD: LN-4829" style="text-transform:uppercase" />
+        </div>
+        <p id="group-setup-error" class="form-error hidden"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-outline" data-close-modal="group-setup-modal">Đóng</button>
+          <button id="group-setup-submit" type="submit" class="btn btn-primary">Xác nhận</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Màn hình chính của ứng dụng -->
   <div id="app-view" class="app-view hidden">
     <header class="app-header">
@@ -169,6 +200,17 @@
             <span class="material-symbols-outlined">add</span>
             <span>Đặt lịch</span>
           </button>
+        </div>
+      </div>
+
+      <!-- Thông báo khi tài khoản chưa tham gia nhóm nào -->
+      <div id="no-group-banner" class="no-group-banner hidden">
+        <div class="no-group-text">
+          <strong>Bạn chưa tham gia nhóm nào.</strong> Hãy tạo nhóm mới hoặc nhập mã mời để xem và đặt lịch chung.
+        </div>
+        <div class="no-group-actions">
+          <button id="btn-banner-create-group" type="button" class="btn btn-primary btn-sm">Tạo nhóm mới</button>
+          <button id="btn-banner-join-group" type="button" class="btn btn-outline btn-sm">Nhập mã mời</button>
         </div>
       </div>
 
@@ -327,6 +369,20 @@
       </div>
 
       <div class="team-modal-body">
+        <div class="invite-code-card">
+          <div>
+            <div class="invite-group-name" id="team-group-name">Nhóm của bạn</div>
+            <div class="invite-code-row">
+              <span>Mã mời:</span>
+              <strong id="team-invite-code" class="invite-code-text">---</strong>
+            </div>
+          </div>
+          <button id="btn-copy-invite-code" type="button" class="btn btn-outline btn-sm">
+            <span class="material-symbols-outlined ms-sm">content_copy</span>
+            <span>Copy mã</span>
+          </button>
+        </div>
+
         <div class="view-switch team-tabs" role="group" aria-label="Quản lý nhóm">
           <button id="btn-team-tab-list" type="button" class="view-switch-btn active">
             Danh sách (<span id="team-count-badge">0</span>)

@@ -54,12 +54,13 @@ html, body {
 /* Loading */
 .loading-view {
   min-height: 100dvh;
+  background: var(--bg);
+  color: var(--text-muted);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 12px;
-  color: var(--text-muted);
 }
 
 .spinner {
@@ -1446,17 +1447,18 @@ html, body {
   box-shadow: 0 0 6px rgba(239, 68, 68, 0.55);
 }
 
-.wt-body .current-time-badge {
+.wt-time-col .current-time-badge {
   position: absolute;
-  left: -58px;
-  top: -10px;
-  right: auto;
+  right: 4px;
+  transform: translateY(-50%);
   background: #ef4444;
   color: #fff;
   font-size: 10.5px;
   font-weight: 700;
   padding: 2px 6px;
   border-radius: 999px;
+  z-index: 24;
+  pointer-events: none;
 }
 
 /* Thanh đỏ chỉ hiện đè ngang trên thẻ lịch đang diễn ra ở giờ hiện tại */
@@ -2463,8 +2465,8 @@ body.modal-open .week-timetable-wrapper {
     left: 58px;
   }
 
-  .wt-body .current-time-badge {
-    left: -54px;
+  .wt-time-col .current-time-badge {
+    right: 2px;
     font-size: 9.5px;
     padding: 1px 5px;
   }
@@ -2901,4 +2903,66 @@ body.modal-open .week-timetable-wrapper {
 
 :root[data-theme="dark"] .login-card {
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+
+/* Thẻ hiển thị mã mời nhóm trong Quản lý nhóm */
+.invite-code-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+}
+
+.invite-group-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.invite-code-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.invite-code-text {
+  font-size: 14px;
+  color: var(--primary);
+  letter-spacing: 0.05em;
+}
+
+/* Banner thông báo khi chưa tham gia nhóm nào */
+.no-group-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  font-size: 13.5px;
+}
+
+.no-group-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Tạo khoảng hở an toàn bên phải thẻ lịch trên mobile để không bị cắt góc card */
+@media (max-width: 767px) {
+  .week-timetable {
+    padding-right: 6px;
+  }
 }

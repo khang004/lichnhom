@@ -72,6 +72,8 @@ export function subscribeAuth(callback) {
         role: data.role === 'leader' ? 'leader' : 'member',
         color: data.color || '#db2777',
         avatarUrl: data.avatarUrl || '',
+        groupId: data.groupId || '',
+        groupName: data.groupName || '',
         active: data.active !== false
       });
     } catch (err) {
@@ -85,8 +87,73 @@ export async function loginWithEmail(email, password) {
   return signInWithEmailAndPassword(auth, email.trim(), password);
 }
 
+function generateInviteCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let suffix = '';
+  for (let i = 0; i < 4; i++) {
+    suffix += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return `LN-${suffix}`;
+}
+
+async function createUniqueGroup(groupName, uid) {
+  const cleanGroupName = (groupName || '').trim();
+  if (!cleanGroupName) throw new Error('Vui lòng nhập tên nhóm.');
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = generateInviteCode();
+    const ref = doc(db, 'groups', code);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        code,
+        name: cleanGroupName,
+        createdBy: uid,
+        createdAt: serverTimestamp()
+      });
+      return { groupId: code, groupName: cleanGroupName };
+    }
+  }
+  throw new Error('Không thể tạo mã nhóm, vui lòng thử lại.');
+}
+
+async function verifyInviteCode(rawCode) {
+  const code = (rawCode || '').trim().toUpperCase();
+  if (!code) throw new Error('Vui lòng nhập mã mời nhóm.');
+  const snap = await getDoc(doc(db, 'groups', code));
+  if (!snap.exists()) {
+    throw new Error('Mã mời nhóm không tồn tại. Vui lòng kiểm tra lại.');
+  }
+  const data = snap.data();
+  return { groupId: code, groupName: data.name || code };
+}
+
 /**
- * Thành viên tự đăng ký tài khoản mới (mỗi email chỉ 1 tài khoản, mặc định role = 'member').
+ * Gán nhóm cho tài khoản cũ chưa có groupId.
+ */
+export async function assignGroupToCurrentUser({ uid, mode, groupName, inviteCode }) {
+  let groupInfo;
+  let role = 'member';
+  if (mode === 'create') {
+    groupInfo = await createUniqueGroup(groupName, uid);
+    role = 'leader';
+  } else {
+    groupInfo = await verifyInviteCode(inviteCode);
+    role = 'member';
+  }
+
+  await updateDoc(doc(db, 'users', uid), {
+    groupId: groupInfo.groupId,
+    groupName: groupInfo.groupName,
+    role,
+    updatedAt: serverTimestamp()
+  });
+
+  return { ...groupInfo, role };
+}
+
+/**
+ * Thành viên tự đăng ký tài khoản mới (mỗi email chỉ 1 tài khoản, chưa gán nhóm).
  */
 export async function registerWithEmail({ name, email, password, color }) {
   const cleanName = (name || '').trim();
@@ -98,14 +165,19 @@ export async function registerWithEmail({ name, email, password, color }) {
   }
 
   registrationInProgress = true;
+  let createdUser = null;
   try {
     const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+    createdUser = cred.user;
+
     const profile = {
       name: cleanName,
       email: cleanEmail,
       role: 'member',
       color: color || '#db2777',
       avatarUrl: '',
+      groupId: '',
+      groupName: '',
       active: true,
       createdAt: serverTimestamp()
     };
@@ -120,16 +192,22 @@ export async function registerWithEmail({ name, email, password, color }) {
         role: 'member',
         color: profile.color,
         avatarUrl: '',
+        groupId: '',
+        groupName: '',
         active: true
       });
     }
     return cred.user;
   } catch (err) {
     registrationInProgress = false;
-    if (auth.currentUser && err?.code !== 'auth/email-already-in-use') {
+    if (createdUser) {
       try {
-        await signOut(auth);
-      } catch (_) {}
+        await createdUser.delete();
+      } catch (_) {
+        try {
+          await signOut(auth);
+        } catch (__) {}
+      }
     }
     throw err;
   }
@@ -139,15 +217,17 @@ export async function logoutUser() {
   return signOut(auth);
 }
 
-export function subscribeUsers(callback, onError) {
-  const q = query(collection(db, 'users'), orderBy('name', 'asc'));
+export function subscribeUsers(groupId, callback, onError) {
+  const q = query(collection(db, 'users'), where('groupId', '==', groupId));
   return onSnapshot(
     q,
     (snapshot) => {
-      const list = snapshot.docs.map((d) => ({
-        uid: d.id,
-        ...d.data()
-      }));
+      const list = snapshot.docs
+        .map((d) => ({
+          uid: d.id,
+          ...d.data()
+        }))
+        .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'vi'));
       callback(list);
     },
     (err) => {
@@ -157,13 +237,8 @@ export function subscribeUsers(callback, onError) {
   );
 }
 
-export function subscribeAppointmentsRange(startDate, endDate, callback, onError) {
-  const q = query(
-    collection(db, 'appointments'),
-    where('date', '>=', startDate),
-    where('date', '<=', endDate),
-    orderBy('date', 'asc')
-  );
+export function subscribeAppointmentsRange(groupId, startDate, endDate, callback, onError) {
+  const q = query(collection(db, 'appointments'), where('groupId', '==', groupId));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -172,6 +247,7 @@ export function subscribeAppointmentsRange(startDate, endDate, callback, onError
           id: d.id,
           ...d.data()
         }))
+        .filter((a) => a.date >= startDate && a.date <= endDate)
         .sort((a, b) => {
           if (a.date !== b.date) return a.date.localeCompare(b.date);
           return (a.startMin || 0) - (b.startMin || 0);
@@ -185,21 +261,19 @@ export function subscribeAppointmentsRange(startDate, endDate, callback, onError
   );
 }
 
-export async function findNextActiveAppointmentDate(afterDate) {
-  const q = query(
-    collection(db, 'appointments'),
-    where('date', '>', afterDate),
-    orderBy('date', 'asc'),
-    limit(15)
-  );
+export async function findNextActiveAppointmentDate(groupId, afterDate) {
+  const q = query(collection(db, 'appointments'), where('groupId', '==', groupId));
   const snap = await getDocs(q);
+  let earliest = null;
   for (const d of snap.docs) {
     const data = d.data();
-    if (data.status === 'active') {
-      return data.date;
+    if (data.status === 'active' && data.date > afterDate) {
+      if (!earliest || data.date < earliest) {
+        earliest = data.date;
+      }
     }
   }
-  return null;
+  return earliest;
 }
 
 function validateAppointmentInput(input) {
@@ -270,6 +344,7 @@ export async function createAppointment(input, currentUser) {
     existingSlots[apptRef.id] = { startMin, endMin };
 
     tx.set(lockRef, {
+      groupId: currentUser.groupId,
       assigneeId: input.assigneeId,
       date: input.date,
       slots: existingSlots,
@@ -277,6 +352,7 @@ export async function createAppointment(input, currentUser) {
     });
 
     tx.set(apptRef, {
+      groupId: currentUser.groupId,
       assigneeId: input.assigneeId,
       customerName: input.customerName.trim(),
       customerPhone: input.customerPhone.trim(),
@@ -345,6 +421,7 @@ export async function updateAppointment(apptId, input, currentUser) {
       const oldSlots = { ...(oldLockSnap.data().slots || {}) };
       delete oldSlots[apptId];
       tx.set(oldLockRef, {
+        groupId: currentUser.groupId,
         assigneeId: existing.assigneeId,
         date: existing.date,
         slots: oldSlots,
@@ -354,6 +431,7 @@ export async function updateAppointment(apptId, input, currentUser) {
 
     newSlots[apptId] = { startMin, endMin };
     tx.set(newLockRef, {
+      groupId: currentUser.groupId,
       assigneeId: input.assigneeId,
       date: input.date,
       slots: newSlots,
@@ -404,6 +482,7 @@ export async function cancelAppointment(apptId, reason, currentUser) {
       const slots = { ...(lockSnap.data().slots || {}) };
       delete slots[apptId];
       tx.set(lockRef, {
+        groupId: currentUser.groupId,
         assigneeId: existing.assigneeId,
         date: existing.date,
         slots,
@@ -425,7 +504,7 @@ export async function cancelAppointment(apptId, reason, currentUser) {
  * Trưởng nhóm tạo tài khoản thành viên mới mà không làm đăng xuất phiên hiện tại
  * (dùng Secondary Firebase App instance).
  */
-export async function createTeamMember({ name, email, password, role, color }) {
+export async function createTeamMember({ name, email, password, role, color, groupId, groupName }) {
   const secondaryName = 'member-creator';
   const secondaryApp = getApps().some((a) => a.name === secondaryName)
     ? getApp(secondaryName)
@@ -441,6 +520,9 @@ export async function createTeamMember({ name, email, password, role, color }) {
     email: email.trim().toLowerCase(),
     role: role === 'leader' ? 'leader' : 'member',
     color: color || '#db2777',
+    avatarUrl: '',
+    groupId,
+    groupName: groupName || '',
     active: true,
     createdAt: serverTimestamp()
   });

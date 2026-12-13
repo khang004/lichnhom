@@ -95,7 +95,7 @@ export function renderHeaderUser(user) {
   infoEl.append(avatar, text);
 
   if (teamBtn) {
-    teamBtn.classList.toggle('hidden', user.role !== 'leader');
+    teamBtn.classList.remove('hidden');
   }
 }
 
@@ -634,8 +634,8 @@ export function renderWeekTimetable({
         ev.className = `wt-event ${isCancelled ? 'cancelled' : ''} ${cluster.length > 1 ? 'wt-event-stacked' : ''}`;
         ev.style.top = `${topPx}px`;
         ev.style.height = `${heightPx}px`;
-        ev.style.left = '2px';
-        ev.style.width = 'calc(100% - 4px)';
+        ev.style.left = '4px';
+        ev.style.width = 'calc(100% - 8px)';
         ev.style.borderLeftColor = ownerColor;
         ev.style.backgroundColor = hexToRgba(ownerColor, isCancelled ? 0.08 : 0.16);
         ev.innerHTML = '';
@@ -739,9 +739,12 @@ export function renderWeekTimetable({
 export function updateCurrentTimeLine() {
   const existingLine = document.getElementById('current-time-line');
   if (existingLine) existingLine.remove();
+  const existingBadge = document.getElementById('current-time-badge');
+  if (existingBadge) existingBadge.remove();
 
   const body = document.querySelector('#week-timetable .wt-body');
-  if (!body) return;
+  const timeCol = document.querySelector('#week-timetable .wt-time-col');
+  if (!body || !timeCol) return;
 
   const { minutes, label } = getCurrentTimeVN();
   const events = [...document.querySelectorAll('#week-timetable .wt-event')];
@@ -760,20 +763,25 @@ export function updateCurrentTimeLine() {
   const endMin = timelineEndHour * 60;
   if (minutes < startMin || minutes > endMin) return;
 
+  const topPx = minutes - startMin;
+
   const line = document.createElement('div');
   line.id = 'current-time-line';
   line.className = 'current-time-line';
-  line.style.top = `${minutes - startMin}px`;
+  line.style.top = `${topPx}px`;
 
   const dot = document.createElement('span');
   dot.className = 'current-time-dot';
-
-  const badge = document.createElement('span');
-  badge.className = 'current-time-badge';
-  badge.textContent = label;
-
-  line.append(dot, badge);
+  line.appendChild(dot);
   body.appendChild(line);
+
+  // Gắn nhãn giờ đỏ trực tiếp vào cột giờ cố định bên trái để vuốt ngang vẫn luôn thấy
+  const badge = document.createElement('span');
+  badge.id = 'current-time-badge';
+  badge.className = 'current-time-badge';
+  badge.style.top = `${topPx}px`;
+  badge.textContent = label;
+  timeCol.appendChild(badge);
 }
 
 export function scrollToTimelineHour(hour) {
@@ -960,6 +968,10 @@ export function renderTeamMembersList(users, currentUser, onUpdateMember, search
     return;
   }
 
+  const isLeader = currentUser.role === 'leader';
+  const createTabBtn = document.getElementById('btn-team-tab-create');
+  if (createTabBtn) createTabBtn.classList.toggle('hidden', !isLeader);
+
   for (const u of filtered) {
     const item = document.createElement('div');
     item.className = `team-member-item ${u.active === false ? 'locked' : ''}`;
@@ -973,10 +985,13 @@ export function renderTeamMembersList(users, currentUser, onUpdateMember, search
     colorInput.type = 'color';
     colorInput.className = 'team-color-input';
     colorInput.value = u.color || '#db2777';
-    colorInput.title = 'Đổi màu hiển thị';
-    colorInput.addEventListener('change', () => {
-      onUpdateMember(u.uid, { color: colorInput.value });
-    });
+    colorInput.title = isLeader ? 'Đổi màu hiển thị' : 'Màu hiển thị';
+    colorInput.disabled = !isLeader;
+    if (isLeader) {
+      colorInput.addEventListener('change', () => {
+        onUpdateMember(u.uid, { color: colorInput.value });
+      });
+    }
 
     const text = document.createElement('div');
     text.className = 'team-member-text';
@@ -994,7 +1009,7 @@ export function renderTeamMembersList(users, currentUser, onUpdateMember, search
     const controls = document.createElement('div');
     controls.className = 'team-member-controls';
 
-    if (u.uid !== currentUser.uid) {
+    if (isLeader && u.uid !== currentUser.uid) {
       const roleBtn = document.createElement('button');
       roleBtn.type = 'button';
       roleBtn.className = 'btn btn-outline btn-sm';
