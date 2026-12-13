@@ -18,8 +18,46 @@ import {
 
 const SAVED_LOGIN_KEY = 'makeup_saved_login';
 const THEME_PREF_KEY = 'makeup_theme';
+const NOTIFIED_UPCOMING_KEY = 'makeup_notified_upcoming';
 import { clearHolidayDecorations, initHolidayDecorations, syncHolidayForDates } from './holidays.js';
+import { isPushConfigured, PUSH_CONFIG } from './push-config.js';
 import { addDays, getCurrentYearMonthVN, getGridDateRange, getTodayVN, getWeekDays } from './timezone.js';
+
+let oneSignalInitialized = false;
+
+async function initOneSignalForUser(user) {
+  if (!user || !user.groupId || !isPushConfigured()) return;
+  try {
+    if (!window.OneSignalDeferred) {
+      window.OneSignalDeferred = window.OneSignalDeferred || [];
+      const script = document.createElement('script');
+      script.src = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
+      script.defer = true;
+      document.head.appendChild(script);
+    }
+    window.OneSignalDeferred.push(async (OneSignal) => {
+      if (!oneSignalInitialized) {
+        oneSignalInitialized = true;
+        await OneSignal.init({ appId: PUSH_CONFIG.oneSignalAppId });
+      }
+      if (user.uid) {
+        await OneSignal.login(user.uid);
+      }
+      await OneSignal.User.addTag('groupId', user.groupId);
+    });
+  } catch (err) {
+    console.warn('OneSignal init failed:', err);
+  }
+}
+
+function notifyGroupViaWorker({ groupId, title, message }) {
+  if (!groupId || !isPushConfigured()) return;
+  fetch(`${PUSH_CONFIG.workerUrl.replace(/\/$/, '')}/notify-new`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ groupId, title, message })
+  }).catch(() => {});
+}
 import {
   closeModal,
   openModal,
@@ -54,6 +92,7 @@ const state = {
   filterUid: 'ALL',
   showCancelled: false,
   nextHintDate: null,
+  knownApptIds: null,
   unsubUsers: null,
   unsubAppointments: null
 };
@@ -237,6 +276,61 @@ async function updateWeekEmptyHint() {
   nextBtn.classList.add('has-hint');
 }
 
+async function sendAppNotification(title, body, tag) {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.ready;
+      if (reg && reg.showNotification) {
+        await reg.showNotification(title, {
+          body,
+          icon: 'icons/icon-192.png',
+          badge: 'icons/icon-192.png',
+          tag
+        });
+        return;
+      }
+    }
+    new Notification(title, { body, icon: 'icons/icon-192.png', tag });
+  } catch (_) {}
+}
+
+function checkUpcomingNotifications(appointments) {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  const today = getTodayVN();
+  const limitDate = addDays(today, 2);
+  let notified = {};
+  try {
+    notified = JSON.parse(localStorage.getItem(NOTIFIED_UPCOMING_KEY) || '{}');
+  } catch (_) {
+    notified = {};
+  }
+
+  let changed = false;
+  for (const a of appointments) {
+    if (a.status !== 'active') continue;
+    if (a.date < today || a.date > limitDate) continue;
+    const key = `${a.id}_${a.date}`;
+    if (notified[key]) continue;
+
+    const ownerName = state.usersMap.get(a.assigneeId)?.name || 'Nhóm';
+    const dayText = a.date === today ? 'Hôm nay' : a.date === addDays(today, 1) ? 'Ngày mai' : `Ngày ${a.date.split('-').reverse().join('/')}`;
+    sendAppNotification(
+      `Lịch sắp tới (${dayText})`,
+      `${a.startTime}–${a.endTime} · Khách: ${a.customerName} (${ownerName})`,
+      `upcoming_${key}`
+    );
+    notified[key] = true;
+    changed = true;
+  }
+
+  if (changed) {
+    try {
+      localStorage.setItem(NOTIFIED_UPCOMING_KEY, JSON.stringify(notified));
+    } catch (_) {}
+  }
+}
+
 function subscribeActiveRange() {
   if (state.unsubAppointments) {
     state.unsubAppointments();
@@ -252,7 +346,25 @@ function subscribeActiveRange() {
     range.startDate,
     range.endDate,
     (list) => {
+      if (state.knownApptIds === null) {
+        state.knownApptIds = new Set(list.map((a) => a.id));
+      } else {
+        for (const a of list) {
+          if (!state.knownApptIds.has(a.id)) {
+            state.knownApptIds.add(a.id);
+            if (a.status === 'active') {
+              const ownerName = state.usersMap.get(a.assigneeId)?.name || 'Thành viên';
+              sendAppNotification(
+                'Có lịch đặt mới',
+                `${a.date.split('-').reverse().join('/')} (${a.startTime}–${a.endTime}) · ${a.customerName} · ${ownerName}`,
+                `new_${a.id}`
+              );
+            }
+          }
+        }
+      }
       state.appointments = list;
+      checkUpcomingNotifications(list);
       refreshAllViews();
     },
     (err) => {
@@ -371,6 +483,59 @@ function bindEvents() {
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) closeModal(backdrop.id);
     });
+  });
+
+  // Bật / Tắt thông báo trên điện thoại / trình duyệt
+  const PUSH_MUTED_KEY = 'makeup_push_muted';
+  const notifyBtn = document.getElementById('btn-enable-notify');
+  const syncNotifyBtn = () => {
+    if (typeof Notification === 'undefined') {
+      notifyBtn.classList.add('hidden');
+      return;
+    }
+    notifyBtn.classList.remove('hidden');
+    const muted = localStorage.getItem(PUSH_MUTED_KEY) === '1';
+    const granted = Notification.permission === 'granted' && !muted;
+    const icon = notifyBtn.querySelector('.material-symbols-outlined');
+    const label = notifyBtn.querySelector('span:not(.material-symbols-outlined)');
+    if (icon) icon.textContent = granted ? 'notifications_active' : (muted ? 'notifications_off' : 'notifications');
+    if (label) label.textContent = granted ? 'Đã bật TB' : (muted ? 'Đã tắt TB' : 'Thông báo');
+  };
+  syncNotifyBtn();
+
+  notifyBtn.addEventListener('click', async () => {
+    if (typeof Notification === 'undefined') return;
+    const muted = localStorage.getItem(PUSH_MUTED_KEY) === '1';
+    if (Notification.permission === 'granted' && !muted) {
+      localStorage.setItem(PUSH_MUTED_KEY, '1');
+      if (window.OneSignalDeferred) {
+        window.OneSignalDeferred.push((OneSignal) => {
+          OneSignal.User?.PushSubscription?.optOut?.();
+        });
+      }
+      syncNotifyBtn();
+      showToast('Đã tắt thông báo đẩy.', 'info');
+      return;
+    }
+
+    let perm = Notification.permission;
+    if (perm !== 'granted') {
+      perm = await Notification.requestPermission();
+    }
+    if (perm === 'granted') {
+      localStorage.removeItem(PUSH_MUTED_KEY);
+      if (window.OneSignalDeferred) {
+        window.OneSignalDeferred.push(async (OneSignal) => {
+          await OneSignal.User?.PushSubscription?.optIn?.();
+        });
+      }
+      syncNotifyBtn();
+      showToast('Đã bật thông báo lịch mới & lịch sắp tới!', 'success');
+      checkUpcomingNotifications(state.appointments);
+    } else {
+      syncNotifyBtn();
+      showToast('Bạn đã từ chối quyền thông báo.', 'error');
+    }
   });
 
   // Cài app về điện thoại (Android & iOS)
@@ -901,6 +1066,11 @@ function bindEvents() {
       } else {
         await createAppointment(payload, state.currentUser);
         showToast('Đã đặt lịch thành công', 'success');
+        notifyGroupViaWorker({
+          groupId: state.currentUser.groupId,
+          title: 'Thông báo • Lịch Nhóm',
+          message: `Lịch mới: ${payload.customerName} • ${payload.date} (${payload.startTime})`
+        });
       }
       document.getElementById('appt-id').value = '';
       document.getElementById('appointment-form').reset();
@@ -1171,6 +1341,7 @@ function bindEvents() {
       };
       closeModal('group-setup-modal');
       startRealtimeData();
+      initOneSignalForUser(state.currentUser);
       refreshAllViews();
       showToast(`Đã vào nhóm ${info.groupName}!`, 'success');
     } catch (err) {
@@ -1277,6 +1448,7 @@ function bootstrap() {
     initHolidayDecorations();
     if (user.groupId) {
       startRealtimeData();
+      initOneSignalForUser(user);
     } else {
       state.users = [];
       state.appointments = [];

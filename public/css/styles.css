@@ -23,6 +23,15 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+button:focus,
+button:focus-visible,
+a:focus,
+a:focus-visible,
+[role="button"]:focus,
+[role="button"]:focus-visible {
+  outline: none;
+}
+
 html, body {
   margin: 0;
   padding: 0;
@@ -2031,6 +2040,13 @@ html, body {
 
 .btn-ghost:hover {
   background: var(--primary-soft);
+}
+
+.btn-ghost:focus,
+.btn-ghost:focus-visible,
+.btn-ghost:active {
+  outline: none !important;
+  box-shadow: none !important;
 }
 
 .btn-outline:hover:not(:disabled),

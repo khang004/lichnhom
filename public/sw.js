@@ -1,4 +1,4 @@
-const CACHE_NAME = 'makeup-calendar-v61';
+const CACHE_NAME = 'makeup-calendar-v66';
 const APP_SHELL = [
   './',
   './index.html',
@@ -10,6 +10,7 @@ const APP_SHELL = [
   './js/lunar-vn.js',
   './js/holidays.js',
   './js/firebase-service.js',
+  './js/push-config.js',
   './icons/favicon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',
