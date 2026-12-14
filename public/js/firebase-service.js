@@ -159,8 +159,18 @@ async function createUniqueGroup(groupName, uid) {
   throw new Error('Không thể tạo mã nhóm, vui lòng thử lại.');
 }
 
+function extractInviteCode(raw) {
+  const str = (raw || '').trim();
+  if (!str) return '';
+  const urlMatch = str.match(/[?&]invite=([A-Za-z0-9_-]+)/i);
+  if (urlMatch) return urlMatch[1].trim().toUpperCase();
+  const codeMatch = str.match(/\bLN-[A-Z0-9]{4,16}\b/i);
+  if (codeMatch) return codeMatch[0].toUpperCase();
+  return str.toUpperCase();
+}
+
 async function verifyInviteCode(rawCode) {
-  const code = (rawCode || '').trim().toUpperCase();
+  const code = extractInviteCode(rawCode);
   if (!code) throw new Error('Vui lòng nhập mã mời nhóm.');
   const snap = await getDoc(doc(db, 'groups', code));
   if (!snap.exists()) {

@@ -1,4 +1,4 @@
-// Secrets chỉ được cấu hình tại Cloudflare, không đưa vào public/.
+
 function reply(body, status, headers) {
   return new Response(JSON.stringify(body), { status, headers: { ...headers, 'Content-Type': 'application/json' } });
 }
@@ -25,7 +25,7 @@ function equal(fieldPath, value) {
 }
 async function groupRecipients(env, token, groupId) {
   const members = await queryDocuments(env, token, 'users', equal('groupId', groupId));
-  return members.filter(member => member.fields.active?.booleanValue === true).map(member => member.id).sort();
+  return members.filter(member => member.fields.active?.booleanValue !== false).map(member => member.id).sort();
 }
 async function idempotencyKey(value) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
@@ -50,7 +50,7 @@ async function sendPush(env, recipients, eventKey, title, message) {
     : 'OneSignal từ chối yêu cầu gửi thông báo (HTTP ' + push.status + ').'), { status: 502 });
   const result = await push.json();
   if (!result.id) throw Object.assign(new Error('Chưa có thiết bị nhận push hợp lệ trong nhóm. Hãy đăng nhập và bật thông báo trên website chính thức.'), { status: 502 });
-  // OneSignal có thể chấp nhận gửi cho các thiết bị hợp lệ dù một số alias lỗi.
+
   if (result.errors) console.warn('push_partial_recipients', { eventKey });
 }
 function text(fields, key, fallback = '') { return fields[key]?.stringValue || fallback; }
@@ -62,7 +62,7 @@ function recent(timestamp) {
 async function notifyEvent(env, token, uid, path, body) {
   const user = await documentData(env, token, 'users/' + encodeURIComponent(uid));
   const groupId = text(user, 'groupId');
-  if (user.active?.booleanValue !== true || !groupId) return { error: 'Không có quyền gửi thông báo.', status: 403 };
+  if (user.active?.booleanValue === false || !groupId) return { error: 'Không có quyền gửi thông báo.', status: 403 };
   const group = await documentData(env, token, 'groups/' + encodeURIComponent(groupId));
   if (group.active?.booleanValue === false) return { error: 'Nhóm đã giải tán.', status: 403 };
   let key, title, message;
@@ -73,10 +73,26 @@ async function notifyEvent(env, token, uid, path, body) {
     if (targetUid !== uid && text(user, 'role') !== 'leader') return { error: 'Không có quyền gửi thông báo.', status: 403 };
     const member = targetUid === uid ? user : await documentData(env, token, 'users/' + targetUid);
     const joinedAt = member.groupJoinedAt?.timestampValue;
-    if (member.active?.booleanValue !== true || text(member, 'groupId') !== groupId || !recent(joinedAt)) return { error: 'Không có lượt tham gia nhóm mới hợp lệ.', status: 403 };
+    if (member.active?.booleanValue === false || text(member, 'groupId') !== groupId || !recent(joinedAt)) return { error: 'Không có lượt tham gia nhóm mới hợp lệ.', status: 403 };
     key = 'joined:' + groupId + ':' + targetUid + ':' + joinedAt;
     title = 'Thành viên mới';
     message = text(member, 'name', 'Thành viên').slice(0, 100) + ' vừa tham gia nhóm ' + text(group, 'name', groupId) + '.';
+  } else if (path === '/notify-left') {
+    if (text(user, 'role') === 'leader') return { error: 'Trưởng nhóm không thể rời nhóm.', status: 403 };
+    const recipients = (await groupRecipients(env, token, groupId)).filter(id => id !== uid);
+    const leftKey = 'left:' + groupId + ':' + uid + ':' + (user.groupJoinedAt?.timestampValue || Math.floor(Date.now() / 60000));
+    title = 'Thành viên rời nhóm';
+    message = actor + ' vừa rời khỏi nhóm ' + text(group, 'name', groupId) + '.';
+    await sendPush(env, recipients, leftKey, title, message);
+    return { ok: true };
+  } else if (path === '/notify-disbanded') {
+    if (text(user, 'role') !== 'leader') return { error: 'Chỉ trưởng nhóm mới có thể giải tán nhóm.', status: 403 };
+    const recipients = (await groupRecipients(env, token, groupId)).filter(id => id !== uid);
+    const disbandKey = 'disbanded:' + groupId + ':' + Math.floor(Date.now() / 60000);
+    title = 'Nhóm đã giải tán';
+    message = actor + ' đã giải tán nhóm ' + text(group, 'name', groupId) + '.';
+    await sendPush(env, recipients, disbandKey, title, message);
+    return { ok: true };
   } else {
     if (typeof body.appointmentId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(body.appointmentId)) return { error: 'Mã lịch không hợp lệ.', status: 400 };
     const appt = await documentData(env, token, 'appointments/' + body.appointmentId);
@@ -85,7 +101,7 @@ async function notifyEvent(env, token, uid, path, body) {
     const timestamp = appt[cancelled ? 'cancelledAt' : 'createdAt']?.timestampValue;
     if (text(appt, 'groupId') !== groupId || text(appt, actorField) !== uid
       || text(appt, 'status') !== (cancelled ? 'cancelled' : 'active') || !recent(timestamp)) return { error: 'Không có quyền gửi thông báo.', status: 403 };
-    // Giữ nguyên khóa của API cũ cho lịch mới để không gửi lặp khi nâng cấp.
+
     key = cancelled ? 'cancelled:' + body.appointmentId : body.appointmentId;
     title = cancelled ? 'Lịch đã hủy' : 'Có lịch đặt mới';
     message = actor + (cancelled ? ' đã hủy lịch' : ' vừa đặt lịch') + ' cho ' + text(appt, 'customerName').slice(0, 100)
@@ -94,7 +110,7 @@ async function notifyEvent(env, token, uid, path, body) {
   await sendPush(env, await groupRecipients(env, token, groupId), key, title, message);
   return { ok: true };
 }
-// Tài khoản dịch vụ chỉ dùng cho cron; API sự kiện vẫn đọc bằng ID token và Rules.
+
 let serviceToken;
 function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
@@ -142,7 +158,7 @@ export async function sendMorningNotifications(env, token, scheduledTime) {
       const summary = current.length ? groupName + ' có ' + current.length + ' lịch hôm nay. '
         + current.slice(0, 3).map(a => text(a.fields, 'startTime') + ' · ' + text(a.fields, 'customerName').slice(0, 60)).join('; ')
         : groupName + ' chưa có lịch hôm nay.';
-      // Khóa ổn định giúp chạy lại cron không gửi trùng trong cửa sổ OneSignal.
+
       try {
         await sendPush(env, recipients, 'morning:' + group.id + ':' + today, 'Lịch hôm nay · ' + displayDate(today), summary);
       } catch { failures.push(group.id + ':morning'); }
@@ -172,7 +188,7 @@ export default {
     headers['Access-Control-Allow-Origin'] = origin;
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
     const path = new URL(request.url).pathname;
-    if (request.method !== 'POST' || !['/notify-new', '/notify-cancelled', '/notify-joined'].includes(path)) return reply({ error: 'Not found' }, 404, headers);
+    if (request.method !== 'POST' || !['/notify-new', '/notify-cancelled', '/notify-joined', '/notify-left', '/notify-disbanded'].includes(path)) return reply({ error: 'Not found' }, 404, headers);
     if (!env.FIREBASE_PROJECT_ID || !env.FIREBASE_WEB_API_KEY || !env.ONESIGNAL_APP_ID || !env.ONESIGNAL_REST_API_KEY || !env.PUSH_RATE_LIMITER) return reply({ error: 'Worker chưa cấu hình đầy đủ.' }, 503, headers);
     try {
       const bearer = request.headers.get('Authorization') || '';

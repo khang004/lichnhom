@@ -42,11 +42,114 @@ export function showToast(message, type = 'default') {
   }, 3200);
 }
 
+let modalScrollLockBound = false;
+let lockedScrollY = 0;
+let isBodyLocked = false;
+let lastModalTouchY = 0;
+
+function findModalScrollable(target, rootSheet) {
+  let el = target instanceof Element ? target : target?.parentElement;
+  while (el && rootSheet) {
+    if (el.scrollHeight > el.clientHeight + 1) {
+      const style = window.getComputedStyle?.(el);
+      const oy = style?.overflowY || '';
+      if (oy === 'auto' || oy === 'scroll' || el === rootSheet) {
+        return el;
+      }
+    }
+    if (el === rootSheet) break;
+    el = el.parentElement;
+  }
+  return null;
+}
+
+function ensureModalScrollLockListeners() {
+  if (modalScrollLockBound || typeof document.addEventListener !== 'function') return;
+  modalScrollLockBound = true;
+
+  document.addEventListener(
+    'touchstart',
+    (e) => {
+      if (!document.body.classList?.contains('modal-open')) return;
+      if (e.touches.length === 1) lastModalTouchY = e.touches[0].clientY;
+    },
+    { passive: true, capture: true }
+  );
+
+  document.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!document.body.classList?.contains('modal-open')) return;
+      if (e.touches.length !== 1) return;
+      const curY = e.touches[0].clientY;
+      const deltaY = curY - lastModalTouchY;
+      lastModalTouchY = curY;
+
+      const sheet = e.target instanceof Element ? e.target.closest('.modal-sheet, dialog[open]') : null;
+      const scrollable = findModalScrollable(e.target, sheet);
+      if (!scrollable) {
+        if (e.cancelable) e.preventDefault();
+        return;
+      }
+      const atTop = scrollable.scrollTop <= 0;
+      const atBottom = scrollable.scrollTop + scrollable.clientHeight >= scrollable.scrollHeight - 1;
+      if ((deltaY > 0 && atTop) || (deltaY < 0 && atBottom)) {
+        if (e.cancelable) e.preventDefault();
+      }
+    },
+    { passive: false, capture: true }
+  );
+
+  document.addEventListener(
+    'wheel',
+    (e) => {
+      if (!document.body.classList?.contains('modal-open')) return;
+      const sheet = e.target instanceof Element ? e.target.closest('.modal-sheet, dialog[open]') : null;
+      const scrollable = findModalScrollable(e.target, sheet);
+      if (!scrollable) {
+        if (e.cancelable) e.preventDefault();
+        return;
+      }
+      const atTop = scrollable.scrollTop <= 0;
+      const atBottom = scrollable.scrollTop + scrollable.clientHeight >= scrollable.scrollHeight - 1;
+      if ((e.deltaY < 0 && atTop) || (e.deltaY > 0 && atBottom)) {
+        if (e.cancelable) e.preventDefault();
+      }
+    },
+    { passive: false, capture: true }
+  );
+}
+
 function syncBodyScrollLock() {
-  const anyOpen = [...document.querySelectorAll('.modal-backdrop')].some(
+  ensureModalScrollLockListeners();
+  const anyModal = [...document.querySelectorAll('.modal-backdrop')].some(
     (m) => !m.classList.contains('hidden')
   );
-  document.body.classList.toggle('modal-open', anyOpen);
+  const anyDialog = Boolean(document.querySelector('dialog[open]'));
+  const anyOpen = anyModal || anyDialog;
+
+  document.documentElement?.classList?.toggle('modal-open', anyOpen);
+  document.body?.classList?.toggle('modal-open', anyOpen);
+
+  if (!document.body?.style) return;
+  if (anyOpen && !isBodyLocked) {
+    lockedScrollY = window.scrollY || window.pageYOffset || document.documentElement?.scrollTop || 0;
+    document.body.style.position = 'fixed';
+    document.body.style.top = `-${lockedScrollY}px`;
+    document.body.style.left = '0';
+    document.body.style.right = '0';
+    document.body.style.width = '100%';
+    isBodyLocked = true;
+  } else if (!anyOpen && isBodyLocked) {
+    const restoreY = lockedScrollY;
+    document.body.style.position = '';
+    document.body.style.top = '';
+    document.body.style.left = '';
+    document.body.style.right = '';
+    document.body.style.width = '';
+    isBodyLocked = false;
+    window.scrollTo?.(0, restoreY);
+  }
 }
 
 export function openModal(modalId) {
@@ -1230,11 +1333,17 @@ export function formatVND(amount) {
   return `${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(num)} đ`;
 }
 
+function parseTimeMinutes(timeStr) {
+  if (typeof timeStr !== 'string' || !timeStr.includes(':')) return 0;
+  const [h, m] = timeStr.split(':').map(Number);
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+}
+
 function isAppointmentFinished(appt, todayStr, nowMin) {
-  if (appt.status !== 'active') return false;
+  if (appt.status === 'cancelled') return false;
   if (appt.date < todayStr) return true;
   if (appt.date > todayStr) return false;
-  const endMin = typeof appt.endMin === 'number' ? appt.endMin : 0;
+  const endMin = typeof appt.endMin === 'number' ? appt.endMin : parseTimeMinutes(appt.endTime);
   return endMin <= nowMin;
 }
 
@@ -1417,5 +1526,209 @@ export function renderStatsView({
       row.append(left, amt);
       breakdownEl.appendChild(row);
     }
+  }
+}
+
+export function getCustomerTier(count) {
+  if (count >= 10) return { key: 'vip', label: 'VIP' };
+  if (count >= 5) return { key: 'loyal', label: 'Khách thân thiết' };
+  if (count >= 2) return { key: 'regular', label: 'Khách quen' };
+  return { key: 'new', label: 'Khách mới' };
+}
+
+export function aggregateFinishedCustomers(appointments = []) {
+  const todayStr = getTodayVN();
+  const nowMin = getCurrentTimeVN().minutes;
+  const map = new Map();
+
+  const sorted = appointments
+    .filter((a) => isAppointmentFinished(a, todayStr, nowMin))
+    .slice()
+    .sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : (a.startMin || 0) - (b.startMin || 0)));
+
+  for (const a of sorted) {
+    const rawPhone = (a.customerPhone || '').trim();
+    const digits = rawPhone.replace(/\D/g, '');
+    const cleanName = (a.customerName || 'Khách').trim();
+    const key = digits.length >= 6 ? `tel:${digits}` : `name:${cleanName.toLowerCase()}`;
+
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        name: cleanName,
+        phone: rawPhone,
+        location: a.location || '',
+        lastDate: a.date,
+        lastService: a.service || '',
+        visitCount: 0,
+        totalSpent: 0,
+        appointments: []
+      });
+    }
+    const cust = map.get(key);
+    cust.visitCount += 1;
+    cust.totalSpent += Number(a.price) || 0;
+    cust.name = cleanName || cust.name;
+    if (rawPhone) cust.phone = rawPhone;
+    if (a.location) cust.location = a.location;
+    cust.lastDate = a.date;
+    if (a.service) cust.lastService = a.service;
+    cust.appointments.push(a);
+  }
+
+  return Array.from(map.values())
+    .map((c) => ({ ...c, tier: getCustomerTier(c.visitCount) }))
+    .sort((a, b) => {
+      if (b.visitCount !== a.visitCount) return b.visitCount - a.visitCount;
+      return b.totalSpent - a.totalSpent;
+    });
+}
+
+export function renderCustomersView({
+  appointments = [],
+  searchQuery = '',
+  tierFilter = 'ALL',
+  onSelectCustomer = null
+}) {
+  const summaryEl = document.getElementById('customers-summary');
+  const listEl = document.getElementById('customers-list');
+  if (!summaryEl || !listEl) return;
+
+  const allCustomers = aggregateFinishedCustomers(appointments);
+  const totalRevenue = allCustomers.reduce((s, c) => s + c.totalSpent, 0);
+  const loyalOrVip = allCustomers.filter((c) => c.tier.key === 'loyal' || c.tier.key === 'vip').length;
+
+  summaryEl.innerHTML = '';
+  const summaryCards = [
+    { label: 'Tổng khách', value: String(allCustomers.length), cls: '' },
+    { label: 'Thân thiết & VIP', value: String(loyalOrVip), cls: '' },
+    { label: 'Doanh thu từ khách', value: formatVND(totalRevenue), cls: 'customers-summary-revenue' }
+  ];
+  for (const card of summaryCards) {
+    const el = document.createElement('div');
+    el.className = `customers-summary-card ${card.cls}`.trim();
+    el.innerHTML = `<div class="customers-summary-label">${card.label}</div><div class="customers-summary-value">${card.value}</div>`;
+    summaryEl.appendChild(el);
+  }
+
+  const q = (searchQuery || '').trim().toLowerCase();
+  const filtered = allCustomers.filter((c) => {
+    if (tierFilter !== 'ALL' && c.tier.key !== tierFilter) return false;
+    if (!q) return true;
+    return (
+      c.name.toLowerCase().includes(q) ||
+      (c.phone || '').toLowerCase().includes(q) ||
+      (c.location || '').toLowerCase().includes(q)
+    );
+  });
+
+  listEl.innerHTML = '';
+  if (filtered.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.style.padding = '32px 16px';
+    empty.textContent = allCustomers.length === 0
+      ? 'Chưa có khách nào (khách sẽ tự động lưu sau khi lịch hẹn kết thúc).'
+      : 'Không tìm thấy khách hàng phù hợp.';
+    listEl.appendChild(empty);
+    return;
+  }
+
+  for (const c of filtered) {
+    const card = document.createElement('div');
+    card.className = 'customer-card';
+    card.addEventListener('click', () => {
+      if (onSelectCustomer) onSelectCustomer(c);
+    });
+
+    const top = document.createElement('div');
+    top.className = 'customer-card-top';
+
+    const left = document.createElement('div');
+    left.className = 'customer-card-main';
+    const nameRow = document.createElement('div');
+    nameRow.className = 'customer-name-row';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'customer-name';
+    nameEl.textContent = c.name;
+
+    const badge = document.createElement('span');
+    badge.className = `tier-badge tier-${c.tier.key}`;
+    badge.textContent = c.tier.label;
+
+    nameRow.append(nameEl, badge);
+
+    const metaEl = document.createElement('div');
+    metaEl.className = 'customer-meta';
+    const parts = [
+      c.phone || 'Chưa có SĐT',
+      c.lastService ? `Gần nhất: ${c.lastService}` : '',
+      `(${formatFullDateVN(c.lastDate)})`
+    ].filter(Boolean);
+    metaEl.textContent = parts.join(' · ');
+
+    left.append(nameRow, metaEl);
+
+    const right = document.createElement('div');
+    right.className = 'customer-card-stats';
+    const countEl = document.createElement('div');
+    countEl.className = 'customer-visits';
+    countEl.textContent = `${c.visitCount} lần đặt`;
+    const totalEl = document.createElement('div');
+    totalEl.className = 'customer-total';
+    totalEl.textContent = formatVND(c.totalSpent);
+    right.append(countEl, totalEl);
+
+    top.append(left, right);
+    card.appendChild(top);
+
+    if (c.phone) {
+      const actions = document.createElement('div');
+      actions.className = 'customer-card-actions';
+      const callLink = document.createElement('a');
+      callLink.className = 'btn btn-outline btn-sm';
+      callLink.href = `tel:${c.phone.replace(/\s+/g, '')}`;
+      callLink.textContent = `Gọi ${c.phone}`;
+      callLink.addEventListener('click', (e) => e.stopPropagation());
+      actions.appendChild(callLink);
+      card.appendChild(actions);
+    }
+
+    listEl.appendChild(card);
+  }
+}
+
+export function renderCustomerHistoryModal(customer, usersMap = new Map()) {
+  const titleEl = document.getElementById('customer-history-title');
+  const bodyEl = document.getElementById('customer-history-body');
+  if (!bodyEl || !customer) return;
+
+  if (titleEl) {
+    titleEl.textContent = `${customer.name} · ${customer.tier.label}`;
+  }
+  bodyEl.innerHTML = '';
+
+  const summary = document.createElement('div');
+  summary.className = 'detail-row';
+  summary.innerHTML = `
+    <span class="detail-label">Tổng quan</span>
+    <span class="detail-value">${customer.visitCount} lần hoàn thành · Tổng chi tiêu: <strong>${formatVND(customer.totalSpent)}</strong>${customer.phone ? ` · SĐT: ${customer.phone}` : ''}</span>
+  `;
+  bodyEl.appendChild(summary);
+
+  const list = customer.appointments.slice().sort((a, b) => b.date.localeCompare(a.date));
+  for (const a of list) {
+    const assignee = usersMap.get(a.assigneeId);
+    const row = document.createElement('div');
+    row.className = 'detail-row';
+    const lbl = document.createElement('span');
+    lbl.className = 'detail-label';
+    lbl.textContent = `${formatFullDateVN(a.date)} (${a.startTime}–${a.endTime})`;
+    const val = document.createElement('span');
+    val.className = 'detail-value';
+    val.textContent = `${a.service} · ${formatVND(a.price)}${assignee ? ` · Phụ trách: ${assignee.name}` : ''}${a.location ? ` · ${a.location}` : ''}`;
+    row.append(lbl, val);
+    bodyEl.appendChild(row);
   }
 }

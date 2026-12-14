@@ -29,18 +29,23 @@ export function registerAppUpdates() {
   });
   dialog?.addEventListener('close', () => document.documentElement.classList.remove('update-dialog-open'));
   updateButton?.addEventListener('click', () => {
-    if (registration?.waiting) {
+    const waiting = registration?.waiting;
+    if (waiting) {
       let reloaded = false;
       const doReload = () => {
         if (reloaded) return;
         reloaded = true;
         window.location.reload();
       };
+      if (updateButton) {
+        updateButton.disabled = true;
+        updateButton.textContent = 'Đang cập nhật...';
+      }
       navigator.serviceWorker.addEventListener('controllerchange', doReload, { once: true });
       try {
-        registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+        waiting.postMessage({ type: 'SKIP_WAITING' });
       } catch (_) {}
-      setTimeout(doReload, 400);
+      setTimeout(doReload, 2500);
       return;
     }
     window.location.reload();
@@ -65,10 +70,11 @@ export function registerAppUpdates() {
   });
 
   const detect = async (fallback = false) => {
-    const targetWorker = registration?.waiting || navigator.serviceWorker.controller || registration?.active;
+    const waiting = registration?.waiting;
+    const targetWorker = waiting || navigator.serviceWorker.controller || registration?.active;
     const version = await readWorkerVersion(targetWorker);
     if (version) updateAvailable = version !== pageVersion;
-    else if (fallback) updateAvailable = true;
+    else if (waiting || fallback) updateAvailable = true;
     show();
   };
   navigator.serviceWorker.addEventListener('controllerchange', () => {

@@ -1,15 +1,16 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="vi" data-theme="lotus">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#be185d" />
-  <meta name="app-version" content="makeup-calendar-v112" />
+  <meta name="theme-color" content="#b82e64" />
+  <meta name="app-version" content="makeup-calendar-v136" />
   <meta name="description" content="Ứng dụng đặt và quản lý lịch làm việc theo thời gian thực cho nhóm" />
   <meta property="og:title" content="Lịch Nhóm" />
   <meta property="og:description" content="Ứng dụng đặt và quản lý lịch làm việc theo thời gian thực cho nhóm" />
 
   <link rel="manifest" href="manifest.json" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Lịch Nhóm" />
@@ -18,7 +19,17 @@
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
 
   <title>Lịch Nhóm</title>
-  <style>html,body{background:#fff8fa;color:#1f1720;margin:0;}</style>
+  <script>
+    try {
+      var t = localStorage.getItem('makeup_theme');
+      if (t === 'light' || t === 'dark' || t === 'lotus' || t === 'earth') {
+        document.documentElement.setAttribute('data-theme', t);
+      } else {
+        document.documentElement.setAttribute('data-theme', 'lotus');
+      }
+    } catch (_) {}
+  </script>
+  <style>html,body{background:var(--bg,#f8dbe4);color:var(--text,#2a1822);margin:0;}</style>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" />
   <link rel="stylesheet" href="css/styles.css" />
 </head>
@@ -55,6 +66,7 @@
       <h1>Lịch Nhóm</h1>
       <p class="login-subtitle">Lịch làm việc chung theo thời gian thực</p>
 
+      <p id="login-invite-banner" class="login-invite-banner hidden"></p>
       <div class="view-switch auth-tabs" role="group" aria-label="Đăng nhập hoặc Đăng ký">
         <button id="btn-auth-tab-login" type="button" class="view-switch-btn active">Đăng nhập</button>
         <button id="btn-auth-tab-register" type="button" class="view-switch-btn">Đăng ký</button>
@@ -152,8 +164,8 @@
           <input id="setup-group-name" type="text" placeholder="Nhập tên nhóm" />
         </div>
         <div id="setup-join-box" class="form-group hidden">
-          <label for="setup-invite-code">Mã mời nhóm (do Trưởng nhóm gửi)</label>
-          <input id="setup-invite-code" autocapitalize="characters" spellcheck="false" autocomplete="off" type="text" placeholder="Nhập mã mời" style="text-transform:uppercase" />
+          <label for="setup-invite-code">Mã mời hoặc link nhóm (do Trưởng nhóm gửi)</label>
+          <input id="setup-invite-code" autocapitalize="none" spellcheck="false" autocomplete="off" type="text" placeholder="Nhập mã LN-... hoặc dán link mời" />
         </div>
         <p id="group-setup-error" class="form-error hidden"></p>
         <div class="modal-actions">
@@ -176,17 +188,13 @@
         </div>
       </div>
       <div class="header-actions">
-        <button id="btn-enable-notify" type="button" class="btn btn-ghost btn-sm hidden" title="Bật thông báo lịch">
-          <span class="material-symbols-outlined">notifications</span>
-          <span>Thông báo</span>
+        <button id="btn-open-settings" type="button" class="btn btn-ghost btn-sm" title="Cài đặt thông báo & giao diện">
+          <span class="material-symbols-outlined">settings</span>
+          <span>Cài đặt</span>
         </button>
         <button id="btn-install-app" type="button" class="btn btn-ghost btn-sm hidden" title="Cài app về điện thoại">
           <span class="material-symbols-outlined">install_mobile</span>
           <span>Cài App</span>
-        </button>
-        <button id="btn-toggle-theme" type="button" class="btn btn-ghost btn-sm" title="Đổi giao diện Sáng / Tối">
-          <span class="material-symbols-outlined">dark_mode</span>
-          <span>Tối</span>
         </button>
         <button id="btn-edit-profile" type="button" class="btn btn-ghost btn-sm" title="Chỉnh sửa hồ sơ">
           <span class="material-symbols-outlined">account_circle</span>
@@ -209,7 +217,7 @@
         <div class="toolbar-left">
           <div class="month-nav">
             <button id="btn-prev-period" type="button" class="icon-btn" aria-label="Trước">‹</button>
-            <h2 id="period-label" class="period-label">07/12 – 13/12/2026</h2>
+            <button id="period-label" type="button" class="period-label period-label-btn" title="Bấm để mở lịch tháng">07/12 – 13/12/2026</button>
             <button id="btn-next-period" type="button" class="icon-btn" aria-label="Sau">›</button>
           </div>
           <button id="btn-today" type="button" class="btn btn-outline btn-sm">Hôm nay</button>
@@ -218,17 +226,26 @@
         <div class="toolbar-right">
           <div class="view-switch" role="group" aria-label="Chế độ xem">
             <button id="btn-view-week" type="button" class="view-switch-btn active">Tuần</button>
-            <button id="btn-view-month" type="button" class="view-switch-btn">Tháng</button>
             <button id="btn-view-stats" type="button" class="view-switch-btn">Thống kê</button>
+            <button id="btn-view-customers" type="button" class="view-switch-btn">Khách hàng</button>
           </div>
-          <label class="toggle-cancelled">
-            <input id="toggle-show-cancelled" type="checkbox" />
-            <span>Hiện lịch huỷ</span>
-          </label>
-          <label class="toggle-cancelled">
-            <input id="toggle-only-booked" type="checkbox" />
-            <span>Chỉ ngày có lịch</span>
-          </label>
+          <div id="schedule-filter-wrap" class="schedule-filter-wrap">
+            <button id="btn-schedule-filter" type="button" class="btn btn-outline btn-sm schedule-filter-btn" aria-expanded="false" aria-controls="schedule-filter-menu" title="Bộ lọc lịch">
+              <span class="material-symbols-outlined filter-opsz-icon">filter_alt</span>
+              <span>Lọc</span>
+              <span id="filter-active-dot" class="filter-active-dot hidden" aria-hidden="true"></span>
+            </button>
+            <div id="schedule-filter-menu" class="schedule-filter-menu hidden" role="menu" aria-label="Bộ lọc hiển thị lịch">
+              <label class="toggle-cancelled">
+                <input id="toggle-show-cancelled" type="checkbox" />
+                <span>Hiện lịch huỷ</span>
+              </label>
+              <label class="toggle-cancelled">
+                <input id="toggle-only-booked" type="checkbox" />
+                <span>Chỉ ngày có lịch</span>
+              </label>
+            </div>
+          </div>
           <button id="btn-share-schedule-img" type="button" class="btn btn-outline btn-sm hidden" title="Tạo ảnh lịch đẹp để chia sẻ">
             <span class="material-symbols-outlined ms-sm">image</span>
             <span>Xuất ảnh</span>
@@ -288,71 +305,98 @@
         <div id="stats-summary" class="stats-summary-grid"></div>
         <div id="stats-breakdown" class="stats-breakdown"></div>
       </section>
+
+      <section id="customers-view" class="customers-view-card hidden" aria-label="Danh sách khách hàng">
+        <div class="customers-toolbar">
+          <div class="team-search-wrap customers-search-wrap">
+            <span class="material-symbols-outlined ms-sm team-search-icon">search</span>
+            <input id="customers-search-input" type="search" class="team-search-input" placeholder="Tìm tên hoặc SĐT..." />
+          </div>
+          <select id="customers-tier-select" class="customers-tier-select" aria-label="Lọc hạng khách">
+            <option value="ALL">Tất cả hạng</option>
+            <option value="vip">VIP</option>
+            <option value="loyal">Thân thiết</option>
+            <option value="regular">Khách quen</option>
+            <option value="new">Khách mới</option>
+          </select>
+        </div>
+        <div id="customers-summary" class="customers-summary-grid"></div>
+        <div id="customers-list" class="customers-list"></div>
+      </section>
     </main>
 
     <button id="fab-add-appt" type="button" class="fab" aria-label="Đặt lịch mới">+</button>
   </div>
 
   <div id="appointment-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="appt-modal-title">
-    <div class="modal-sheet">
-      <div class="modal-header">
-        <h3 id="appt-modal-title">Đặt lịch mới</h3>
+    <div class="modal-sheet appt-lotus-sheet">
+      <div class="modal-header appt-lotus-header">
+        <div class="appt-header-title-wrap">
+          <span class="material-symbols-outlined appt-header-icon" aria-hidden="true">event_available</span>
+          <h3 id="appt-modal-title">Đặt lịch mới</h3>
+        </div>
         <button type="button" class="icon-btn modal-close" data-close-modal="appointment-modal" aria-label="Đóng">✕</button>
       </div>
-      <form id="appointment-form" class="form-stack">
+      <form id="appointment-form" class="form-stack appt-lotus-form">
         <input type="hidden" id="appt-id" />
 
-        <div class="form-group">
-          <label for="appt-assignee">Người phụ trách</label>
-          <select id="appt-assignee" required></select>
-        </div>
-
-        <div class="form-row">
-          <div class="form-group">
-            <label for="appt-customer-name">Tên khách</label>
-            <input id="appt-customer-name" type="text" required placeholder="Nhập tên khách hàng" />
+        <div class="appt-lotus-section">
+          <div class="form-row appt-row-2">
+            <div class="form-group">
+              <label for="appt-assignee">Người phụ trách</label>
+              <select id="appt-assignee" required></select>
+            </div>
+            <div class="form-group">
+              <label for="appt-service">Dịch vụ</label>
+              <input id="appt-service" type="text" required placeholder="VD: Makeup cô dâu" />
+            </div>
           </div>
-          <div class="form-group">
-            <label for="appt-customer-phone">Số điện thoại</label>
-            <input id="appt-customer-phone" type="tel" inputmode="tel" required placeholder="Nhập số điện thoại" />
+
+          <div class="form-row appt-row-pair">
+            <div class="form-group">
+              <label for="appt-customer-name">Tên khách</label>
+              <input id="appt-customer-name" type="text" required placeholder="Tên khách hàng" />
+            </div>
+            <div class="form-group">
+              <label for="appt-customer-phone">Số điện thoại</label>
+              <input id="appt-customer-phone" type="tel" inputmode="tel" required placeholder="SĐT liên hệ" />
+            </div>
           </div>
-        </div>
+          <div id="customer-suggest-list" class="customer-suggest-list hidden"></div>
 
-        <div class="form-group">
-          <label for="appt-service">Dịch vụ</label>
-          <input id="appt-service" type="text" required placeholder="Nhập dịch vụ" />
-        </div>
-
-        <div class="form-group">
-          <label for="appt-location">Địa điểm</label>
-          <input id="appt-location" type="text" required placeholder="Nhập địa điểm" />
-        </div>
-
-        <div class="form-row">
           <div class="form-group">
-            <label for="appt-date">Ngày</label>
-            <input id="appt-date" type="date" required />
-          </div>
-          <div class="form-group">
-            <label for="appt-price">Giá tiền (VNĐ)</label>
-            <input id="appt-price" type="text" inputmode="decimal" required placeholder="Nhập giá tiền" />
+            <label for="appt-location">Địa điểm</label>
+            <input id="appt-location" type="text" required placeholder="Nhập địa điểm" />
           </div>
         </div>
 
-        <div class="form-row">
-          <div class="form-group">
-            <label for="appt-start-time">Giờ bắt đầu</label>
-            <input id="appt-start-time" type="time" required />
+        <div class="appt-lotus-section">
+          <div class="form-row appt-row-pair">
+            <div class="form-group">
+              <label for="appt-date">Ngày</label>
+              <input id="appt-date" type="date" required />
+            </div>
+            <div class="form-group">
+              <label for="appt-price">Giá tiền (VNĐ)</label>
+              <input id="appt-price" type="text" inputmode="decimal" required placeholder="VD: 500,000" />
+            </div>
           </div>
-          <div class="form-group">
-            <label for="appt-end-time">Giờ kết thúc</label>
-            <input id="appt-end-time" type="time" required />
+
+          <div class="form-row appt-row-pair">
+            <div class="form-group">
+              <label for="appt-start-time">Giờ bắt đầu</label>
+              <input id="appt-start-time" type="time" required />
+            </div>
+            <div class="form-group">
+              <label for="appt-end-time">Giờ kết thúc</label>
+              <input id="appt-end-time" type="time" required />
+            </div>
           </div>
         </div>
 
         <p id="appt-form-error" class="form-error hidden"></p>
 
-        <div class="modal-actions">
+        <div class="modal-actions appt-lotus-actions">
           <button type="button" class="btn btn-outline" data-close-modal="appointment-modal">Đóng</button>
           <button id="appt-submit-btn" type="submit" class="btn btn-primary">Lưu lịch</button>
         </div>
@@ -392,27 +436,64 @@
 
       <div class="team-modal-body">
         <div class="invite-code-card">
-          <div>
+          <div class="invite-code-meta">
             <div class="invite-group-name" id="team-group-name">Nhóm của bạn</div>
             <div class="invite-code-row">
               <span>Mã mời:</span>
               <strong id="team-invite-code" class="invite-code-text">---</strong>
             </div>
           </div>
-          <button id="btn-copy-invite-code" type="button" class="btn btn-outline btn-sm">
-            <span class="material-symbols-outlined ms-sm">content_copy</span>
-            <span>Copy mã</span>
-          </button>
+          <div class="invite-code-actions">
+            <button id="btn-copy-invite-code" type="button" class="btn btn-outline btn-sm">
+              <span class="material-symbols-outlined ms-sm">content_copy</span>
+              <span>Copy mã</span>
+            </button>
+            <button id="btn-open-team-qr" type="button" class="btn btn-primary btn-sm">
+              <span class="material-symbols-outlined ms-sm">qr_code_2</span>
+              <span>Mã QR</span>
+            </button>
+          </div>
         </div>
 
         <div class="view-switch team-tabs" role="group" aria-label="Quản lý nhóm">
           <button id="btn-team-tab-list" type="button" class="view-switch-btn active">
-            Danh sách (<span id="team-count-badge">0</span>)
+            Thành viên (<span id="team-count-badge">0</span>)
+          </button>
+          <button id="btn-team-tab-qr" type="button" class="view-switch-btn">
+            Link &amp; QR
           </button>
           <button id="btn-team-tab-create" type="button" class="view-switch-btn">
-            + Tạo tài khoản
+            + Tạo TK
           </button>
         </div>
+
+        <section id="team-qr-section" class="team-section hidden">
+          <div id="team-qr-card" class="team-qr-card">
+            <div class="team-qr-canvas-wrap">
+              <canvas id="team-qr-canvas" class="team-qr-canvas" width="320" height="380" aria-label="Mã QR mời tham gia nhóm"></canvas>
+            </div>
+            <p class="team-qr-hint">Gửi mã QR hoặc link bên dưới để người khác mở/quét và tự động vào đúng nhóm.</p>
+            <button id="team-invite-link-text" type="button" class="team-invite-link-text" title="Bấm để copy link mời nhóm">---</button>
+            <div class="team-qr-actions">
+              <button id="btn-copy-invite-link" type="button" class="btn btn-primary btn-sm">
+                <span class="material-symbols-outlined ms-sm">link</span>
+                <span>Copy link</span>
+              </button>
+              <button id="btn-copy-qr-img" type="button" class="btn btn-outline btn-sm">
+                <span class="material-symbols-outlined ms-sm">image</span>
+                <span>Copy QR</span>
+              </button>
+              <button id="btn-download-qr" type="button" class="btn btn-outline btn-sm">
+                <span class="material-symbols-outlined ms-sm">download</span>
+                <span>Tải QR</span>
+              </button>
+              <button id="btn-share-qr" type="button" class="btn btn-outline btn-sm hidden">
+                <span class="material-symbols-outlined ms-sm">share</span>
+                <span>Chia sẻ</span>
+              </button>
+            </div>
+          </div>
+        </section>
 
         <section id="team-create-section" class="team-section hidden">
           <form id="create-member-form" class="form-stack">
@@ -602,6 +683,63 @@
         <button type="button" class="btn btn-outline" data-close-modal="share-image-modal">Đóng</button>
         <button id="btn-share-native" type="button" class="btn btn-outline hidden">Chia sẻ</button>
         <button id="btn-share-download" type="button" class="btn btn-primary">Tải ảnh PNG</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="customer-history-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="customer-history-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3 id="customer-history-title">Lịch sử khách hàng</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="customer-history-modal" aria-label="Đóng">✕</button>
+      </div>
+      <div id="customer-history-body" class="detail-body"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" data-close-modal="customer-history-modal">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="settings-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-sheet modal-sheet-sm">
+      <div class="modal-header">
+        <h3 id="settings-modal-title">Cài đặt</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="settings-modal" aria-label="Đóng">✕</button>
+      </div>
+      <div class="detail-body settings-body">
+        <div class="settings-section">
+          <div class="settings-section-title">Thông báo đẩy</div>
+          <div class="settings-notify-row">
+            <span id="settings-notify-status" class="settings-notify-status">Chưa bật thông báo</span>
+            <button id="btn-enable-notify" type="button" class="notify-switch" role="switch" aria-checked="false" aria-label="Bật hoặc tắt thông báo đẩy">
+              <span class="notify-switch-thumb"></span>
+            </button>
+          </div>
+        </div>
+        <div class="settings-section">
+          <div class="settings-section-title">Giao diện (Theme)</div>
+          <div id="theme-options-grid" class="theme-options-grid" role="radiogroup" aria-label="Chọn giao diện">
+            <button type="button" class="theme-option-btn" data-theme-choice="light">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#fff8fa,#be185d);"></span>
+              <span>Sáng</span>
+            </button>
+            <button type="button" class="theme-option-btn" data-theme-choice="dark">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#0f172a,#334155);"></span>
+              <span>Tối</span>
+            </button>
+            <button type="button" class="theme-option-btn" data-theme-choice="lotus">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#f8dbe4,#b82e64);"></span>
+              <span>Hồng nhạt sen</span>
+            </button>
+            <button type="button" class="theme-option-btn" data-theme-choice="earth">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#f3ebe1,#8b5a2b);"></span>
+              <span>Nâu đất nhạt</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" data-close-modal="settings-modal">Đóng</button>
       </div>
     </div>
   </div>
