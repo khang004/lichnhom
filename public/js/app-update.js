@@ -28,7 +28,23 @@ export function registerAppUpdates() {
     dismiss();
   });
   dialog?.addEventListener('close', () => document.documentElement.classList.remove('update-dialog-open'));
-  updateButton?.addEventListener('click', () => window.location.reload());
+  updateButton?.addEventListener('click', () => {
+    if (registration?.waiting) {
+      let reloaded = false;
+      const doReload = () => {
+        if (reloaded) return;
+        reloaded = true;
+        window.location.reload();
+      };
+      navigator.serviceWorker.addEventListener('controllerchange', doReload, { once: true });
+      try {
+        registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+      } catch (_) {}
+      setTimeout(doReload, 400);
+      return;
+    }
+    window.location.reload();
+  });
 
   const readWorkerVersion = worker => new Promise(resolve => {
     if (!worker || !pageVersion) { resolve(null); return; }
@@ -49,7 +65,8 @@ export function registerAppUpdates() {
   });
 
   const detect = async (fallback = false) => {
-    const version = await readWorkerVersion(navigator.serviceWorker.controller || registration?.active);
+    const targetWorker = registration?.waiting || navigator.serviceWorker.controller || registration?.active;
+    const version = await readWorkerVersion(targetWorker);
     if (version) updateAvailable = version !== pageVersion;
     else if (fallback) updateAvailable = true;
     show();
@@ -85,6 +102,15 @@ export function registerAppUpdates() {
 
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(async reg => {
     registration = reg;
+    reg.addEventListener?.('updatefound', () => {
+      const installing = reg.installing;
+      if (!installing) return;
+      installing.addEventListener?.('statechange', () => {
+        if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+          void detect(true);
+        }
+      });
+    });
     await check();
   }).catch(error => console.warn('Không thể đăng ký Service Worker:', error));
   document.addEventListener('visibilitychange', reopen);

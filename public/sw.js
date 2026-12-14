@@ -1,4 +1,4 @@
-const CACHE_NAME = 'makeup-calendar-v111';
+const CACHE_NAME = 'makeup-calendar-v112';
 const APP_SHELL = [
   './',
   './index.html',
@@ -24,12 +24,13 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL.map(url => new Request(url, { cache: 'reload' }))))
   );
-  self.skipWaiting();
 });
 
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'GET_APP_VERSION') {
     event.ports[0]?.postMessage({ version: CACHE_NAME });
+  } else if (event.data?.type === 'SKIP_WAITING') {
+    self.skipWaiting();
   }
 });
 
