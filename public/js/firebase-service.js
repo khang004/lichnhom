@@ -62,8 +62,12 @@ export function subscribeAuth(callback) {
     }
     try {
       const userRef = doc(db, 'users', firebaseUser.uid);
-      unsubscribeProfile = onSnapshot(userRef, (userSnap) => {
+      unsubscribeProfile = onSnapshot(userRef, { includeMetadataChanges: true }, (userSnap) => {
         if (registrationInProgress || auth.currentUser?.uid !== firebaseUser.uid) return;
+        // Chỉ đổi nhóm sau khi máy chủ chấp nhận ghi hồ sơ. Nếu cập nhật bị
+        // từ chối, không khởi chạy truy vấn nhóm bằng groupId tạm trên máy.
+        // includeMetadataChanges bảo đảm nhận lại snapshot khi ghi thành công.
+        if (userSnap.metadata.hasPendingWrites) return;
         if (!userSnap.exists()) {
           callback({
             uid: firebaseUser.uid,

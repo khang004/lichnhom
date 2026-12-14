@@ -15,7 +15,7 @@ async function queryDocuments(env, token, collectionId, where) {
     method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
     body: JSON.stringify({ structuredQuery: { from: [{ collectionId }], ...(where ? { where } : {}) } })
   });
-  if (!response.ok) throw new Error('Không đọc được dữ liệu thông báo.');
+  if (!response.ok) throw Object.assign(new Error('Không đọc được danh sách ' + collectionId + ' từ Firebase (HTTP ' + response.status + ').'), { status: 502 });
   return (await response.json()).filter(row => row.document).map(row => ({
     id: row.document.name.split('/').pop(), fields: row.document.fields || {}
   }));
@@ -45,9 +45,13 @@ async function sendPush(env, recipients, eventKey, title, message) {
       headings: { en: title, vi: title }, contents: { en: message.slice(0, 500), vi: message.slice(0, 500) },
       url: env.APP_URL || undefined })
   });
-  if (!push.ok) throw new Error('Dịch vụ thông báo chưa gửi được. Có thể thử lại.');
+  if (!push.ok) throw Object.assign(new Error(push.status === 401 || push.status === 403
+    ? 'OneSignal từ chối API key. Cần kiểm tra REST API key thuộc đúng ứng dụng.'
+    : 'OneSignal từ chối yêu cầu gửi thông báo (HTTP ' + push.status + ').'), { status: 502 });
   const result = await push.json();
-  if (result.errors || !result.id) throw new Error('Không có thiết bị nhận thông báo hoặc cấu hình OneSignal chưa đúng.');
+  if (!result.id) throw Object.assign(new Error('Chưa có thiết bị nhận push hợp lệ trong nhóm. Hãy đăng nhập và bật thông báo trên website chính thức.'), { status: 502 });
+  // OneSignal có thể chấp nhận gửi cho các thiết bị hợp lệ dù một số alias lỗi.
+  if (result.errors) console.warn('push_partial_recipients', { eventKey });
 }
 function text(fields, key, fallback = '') { return fields[key]?.stringValue || fallback; }
 function displayDate(date) { return date.split('-').reverse().join('/'); }
@@ -190,6 +194,7 @@ export default {
       const result = await notifyEvent(env, token, account.localId, path, body);
       return reply(result, result.status || 200, headers);
     } catch (error) {
+      console.error('push_event_failed', { route: path, status: error.status || 502, message: error.message });
       return reply({ error: error.status ? error.message : 'Không thể gửi thông báo.' }, error.status || 502, headers);
     }
   }

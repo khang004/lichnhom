@@ -46,6 +46,8 @@ function setup(t, options = {}) {
       pushes.push(body);
       if (options.pushFailure) return Response.json({ errors: ['failure'] }, { status: 500 });
       if (options.noDevice) return Response.json({ id: '', errors: ['No subscriptions'] });
+      if (options.partial) return Response.json({ id: 'push-id', errors: { invalid_aliases: { external_id: ['old-member'] } } });
+      if (options.badKey) return Response.json({ errors: ['Unauthorized'] }, { status: 401 });
       return Response.json({ id: 'push-id' });
     }
     throw new Error('Unexpected fetch: ' + url);
@@ -112,6 +114,22 @@ test('rate limiting and origin checks stop requests before sending', async t => 
 test('a provider response without delivery targets is reported as failure', async t => {
   setup(t, { noDevice: true });
   assert.equal((await worker.fetch(request('/notify-new'), env)).status, 502);
+});
+test('the client sees the reason when no device is subscribed', async t => {
+  setup(t, { noDevice: true });
+  const response = await worker.fetch(request('/notify-new'), env);
+  assert.match((await response.json()).error, /Chưa có thiết bị/);
+});
+test('partial recipient errors do not discard an accepted OneSignal notification', async t => {
+  setup(t, { partial: true });
+  assert.equal((await worker.fetch(request('/notify-new'), env)).status, 200);
+});
+test('a rejected OneSignal API key is identified without exposing its value', async t => {
+  setup(t, { badKey: true });
+  const response = await worker.fetch(request('/notify-new'), env);
+  const message = (await response.json()).error;
+  assert.match(message, /OneSignal từ chối API key/);
+  assert.doesNotMatch(message, /secret/);
 });
 test('6h digest and two-day reminders are isolated per group; cancelled appointments excluded', async t => {
   const pushes = setup(t, {

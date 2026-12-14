@@ -5,8 +5,14 @@ service cloud.firestore {
     function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
     function active() { return signedIn() && me().active == true && me().groupId is string && me().groupId.size() > 0 && groupExists(me().groupId); }
     function leader() { return active() && me().role == 'leader'; }
-    function groupExists(code) { return exists(/databases/$(database)/documents/groups/$(code)) && get(/databases/$(database)/documents/groups/$(code)).data.get('active', true) == true; }
-    function creator(code) { return groupExists(code) && get(/databases/$(database)/documents/groups/$(code)).data.createdBy == request.auth.uid; }
+    function groupExists(code) {
+      return (exists(/databases/$(database)/documents/groups/$(code)) && get(/databases/$(database)/documents/groups/$(code)).data.get('active', true) == true)
+        || (existsAfter(/databases/$(database)/documents/groups/$(code)) && getAfter(/databases/$(database)/documents/groups/$(code)).data.get('active', true) == true);
+    }
+    function creator(code) {
+      return (exists(/databases/$(database)/documents/groups/$(code)) && get(/databases/$(database)/documents/groups/$(code)).data.createdBy == request.auth.uid)
+        || (existsAfter(/databases/$(database)/documents/groups/$(code)) && getAfter(/databases/$(database)/documents/groups/$(code)).data.createdBy == request.auth.uid);
+    }
     function validProfile(d) {
       return d.keys().hasOnly(['name','email','role','color','avatarUrl','groupId','groupName','groupJoinedAt','active','createdAt','updatedAt'])
         && d.name is string && d.name.size() > 0 && d.name.size() <= 100
@@ -28,7 +34,7 @@ service cloud.firestore {
     match /groups/{code} {
       allow get: if signedIn();
       allow list: if false;
-      allow create: if signedIn() && me().active == true && me().get('groupId', '') == ''
+      allow create: if signedIn() && me().get('active', true) == true && (me().get('groupId', '') == '' || me().get('groupId', '') == null)
         && code.matches('^[A-Z0-9-]{4,20}$')
         && request.resource.data.keys().hasOnly(['code','name','createdBy','createdAt','active'])
         && request.resource.data.active == true && request.resource.data.code == code && request.resource.data.createdBy == request.auth.uid
@@ -38,7 +44,7 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','active'])
         && request.resource.data.get('active', true) is bool
         && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100;
-      allow delete: if false;
+      allow delete: if leader() && me().groupId == code;
     }
     match /users/{uid} {
       allow read: if signedIn() && (uid == request.auth.uid || (active() && resource.data.groupId == me().groupId));
@@ -47,20 +53,27 @@ service cloud.firestore {
         && (request.resource.data.groupId == '' ? request.resource.data.get('groupJoinedAt', null) == null : request.resource.data.groupJoinedAt == request.time)
         && ((uid == request.auth.uid && request.resource.data.email == request.auth.token.email && joinAllowed(request.resource.data))
           || (leader() && request.resource.data.groupId == me().groupId));
-      allow update: if signedIn() && validProfile(request.resource.data)
+      allow update: if signedIn()
         && validMembershipChange(resource.data, request.resource.data)
         && request.resource.data.updatedAt == request.time
-        && request.resource.data.email == resource.data.email
+        && request.resource.data.get('email', '') == resource.data.get('email', '')
         && request.resource.data.get('createdAt', null) == resource.data.get('createdAt', null)
         && (
-          (uid == request.auth.uid && resource.data.active == true
+          (uid == request.auth.uid && resource.data.get('active', true) == true
+            && validProfile(request.resource.data)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','color','avatarUrl','updatedAt']))
           || (leader() && resource.data.groupId == me().groupId
+            && request.resource.data.role in ['leader','member']
+            && request.resource.data.get('groupId', '') is string
+            && request.resource.data.get('groupName', '') is string
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','color','avatarUrl','role','active','groupId','groupName','groupJoinedAt','updatedAt'])
             && (request.resource.data.groupId == me().groupId || (request.resource.data.groupId == '' && request.resource.data.role == 'member')))
-          || (uid == request.auth.uid && resource.data.active == true
+          || (uid == request.auth.uid && resource.data.get('active', true) == true
+            && request.resource.data.role in ['leader','member']
+            && request.resource.data.get('groupId', '') is string
+            && request.resource.data.get('groupName', '') is string
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['groupId','groupName','groupJoinedAt','role','updatedAt'])
-            && ((resource.data.get('groupId', '') == '' && joinAllowed(request.resource.data))
+            && (((resource.data.get('groupId', '') == '' || resource.data.get('groupId', '') == null) && joinAllowed(request.resource.data))
               || ((resource.data.role == 'member' || !groupExists(resource.data.groupId)) && request.resource.data.groupId == '' && request.resource.data.role == 'member')))
         );
       allow delete: if false;
@@ -121,7 +134,7 @@ service cloud.firestore {
             && reserved(request.resource.data, id)
             && (lockId(request.resource.data) == lockId(resource.data) || released(resource.data, id)))
         );
-      allow delete: if false;
+      allow delete: if leader() && me().groupId == code;
     }
     // Every slot is checked, in time order, including writes made directly via REST.
     function validSlotValue(slot, previousEnd) {
@@ -167,7 +180,7 @@ service cloud.firestore {
           || (request.resource.data.slots.size() > 16
             && previousSlots(request.resource.data).size() > request.resource.data.slots.size()
             && !(request.resource.data.appointmentId in request.resource.data.slots)));
-      allow delete: if false;
+      allow delete: if leader() && me().groupId == code;
     }
     function ordered(d) {
       return true

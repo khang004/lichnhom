@@ -57,7 +57,7 @@ function withOneSignal(action) {
   }
   const task = pushQueue.then(() => oneSignalReady).then(action);
   pushQueue = task.catch(error => console.warn('Thông báo đẩy:', error));
-  return pushQueue;
+  return task;
 }
 function initOneSignalForUser(user) {
   const identity = user?.groupId ? user.uid + ':' + user.groupId : '';
@@ -75,6 +75,10 @@ function initOneSignalForUser(user) {
         await OneSignal.User.PushSubscription.optIn();
       }
     }
+  }).catch(error => {
+    if (pushIdentity !== identity) return;
+    pushIdentity = '';
+    showToast('Chưa kết nối được thiết bị với dịch vụ thông báo. ' + (error.message || ''), 'error');
   });
 }
 async function notifyGroupViaWorker(event, data) {
@@ -86,10 +90,18 @@ async function notifyGroupViaWorker(event, data) {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
       body: JSON.stringify(data)
     });
-    if (!response.ok) throw new Error('Gửi thông báo thất bại');
+    let result;
+    try {
+      result = await response.json();
+    } catch (_) {
+      throw new Error('Dịch vụ thông báo chưa được cập nhật hoặc trả về phản hồi không hợp lệ.');
+    }
+    if (!response.ok || result?.ok !== true) {
+      throw new Error(result?.error || 'Dịch vụ thông báo chưa xác nhận gửi thành công.');
+    }
   } catch (error) {
     console.warn(error);
-    showToast(savedMessage + ', nhưng chưa gửi được thông báo đẩy.', 'error');
+    showToast(savedMessage + ', nhưng chưa gửi được thông báo đẩy. ' + error.message, 'error');
   }
 }
 import {
@@ -417,6 +429,8 @@ function subscribeActiveRange(onReady = () => {}) {
       onReady();
     },
     (err) => {
+      if (state.currentUser?.groupId !== subscribedGroup || state.currentUser?.uid !== subscribedUid) return;
+      if (rangeVersion !== activeRangeVersion) return;
       showToast(`Lỗi đồng bộ lịch: ${err.message}`, 'error');
       onReady();
     }
@@ -460,6 +474,7 @@ function startRealtimeData() {
       usersReady();
     },
     (err) => {
+      if (state.currentUser?.groupId !== subscribedGroup || state.currentUser?.uid !== subscribedUid) return;
       showToast(`Lỗi tải danh sách nhóm: ${err.message}`, 'error');
       usersReady();
     }
@@ -569,28 +584,42 @@ function bindEvents() {
 
   notifyBtn.addEventListener('click', async () => {
     if (typeof Notification === 'undefined') return;
-    const muted = localStorage.getItem(PUSH_MUTED_KEY) === '1';
-    if (Notification.permission === 'granted' && !muted) {
-      localStorage.setItem(PUSH_MUTED_KEY, '1');
-      await withOneSignal(OneSignal => OneSignal.User.PushSubscription.optOut());
-      syncNotifyBtn();
-      showToast('Đã tắt thông báo đẩy.', 'info');
-      return;
-    }
+    notifyBtn.disabled = true;
+    try {
+      const muted = localStorage.getItem(PUSH_MUTED_KEY) === '1';
+      if (Notification.permission === 'granted' && !muted) {
+        localStorage.setItem(PUSH_MUTED_KEY, '1');
+        await withOneSignal(OneSignal => OneSignal.User.PushSubscription.optOut());
+        syncNotifyBtn();
+        showToast('Đã tắt thông báo đẩy.', 'info');
+        return;
+      }
 
-    let perm = Notification.permission;
-    if (perm !== 'granted') {
-      perm = await Notification.requestPermission();
-    }
-    if (perm === 'granted') {
-      localStorage.removeItem(PUSH_MUTED_KEY);
-      await withOneSignal(OneSignal => OneSignal.User.PushSubscription.optIn());
+      let perm = Notification.permission;
+      if (perm !== 'granted') {
+        perm = await Notification.requestPermission();
+      }
+      if (perm === 'granted') {
+        localStorage.removeItem(PUSH_MUTED_KEY);
+        await withOneSignal(async OneSignal => {
+          if (!state.currentUser?.groupId) throw new Error('Vui lòng tham gia nhóm trước khi bật thông báo.');
+          await OneSignal.login(state.currentUser.uid);
+          await OneSignal.User.PushSubscription.optIn();
+          if (!OneSignal.User.PushSubscription.optedIn) throw new Error('Thiết bị chưa đăng ký nhận thông báo thành công.');
+        });
+        syncNotifyBtn();
+        showToast('Đã bật thông báo lịch mới & lịch sắp tới!', 'success');
+        checkUpcomingNotifications(state.appointments);
+      } else {
+        syncNotifyBtn();
+        showToast('Bạn đã từ chối quyền thông báo.', 'error');
+      }
+    } catch (error) {
+      localStorage.setItem(PUSH_MUTED_KEY, '1');
       syncNotifyBtn();
-      showToast('Đã bật thông báo lịch mới & lịch sắp tới!', 'success');
-      checkUpcomingNotifications(state.appointments);
-    } else {
-      syncNotifyBtn();
-      showToast('Bạn đã từ chối quyền thông báo.', 'error');
+      showToast('Chưa bật được thông báo. ' + (error.message || 'Vui lòng thử lại.'), 'error');
+    } finally {
+      notifyBtn.disabled = false;
     }
   });
 
@@ -1551,7 +1580,10 @@ function bindEvents() {
       if (setupGroupMode === 'join') void notifyGroupViaWorker('joined', {});
       showToast(`Đã vào nhóm ${info.groupName}!`, 'success');
     } catch (err) {
-      errEl.textContent = err.message || 'Không thể thiết lập nhóm.';
+      errEl.textContent = err.code === 'permission-denied'
+        ? 'Firebase từ chối lưu thông tin nhóm. Cần triển khai firestore.rules mới (có trường groupJoinedAt), sau đó thử lại.'
+        : err.message || 'Không thể thiết lập nhóm.';
+      openModal('group-setup-modal');
       errEl.classList.remove('hidden');
     } finally {
       btn.disabled = false;

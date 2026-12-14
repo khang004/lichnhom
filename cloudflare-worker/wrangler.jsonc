@@ -2,12 +2,18 @@
   "name": "lichnhom-push",
   "main": "worker.js",
   "compatibility_date": "2026-12-14",
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true }
+  },
   "triggers": {
     "crons": ["0 23 * * *"]
   },
   "vars": {
+    "ONESIGNAL_APP_ID": "0e70e8e9-ff73-4179-b58c-4e7129bce0ed",
     "FIREBASE_PROJECT_ID": "makeup-43b9a",
-    "ALLOWED_ORIGINS": "https://khang004.github.io",
+    "ALLOWED_ORIGINS": "https://khang004.github.io,http://127.0.0.1:5500",
     "APP_URL": "https://khang004.github.io/lichnhom/"
   },
   "ratelimits": [
