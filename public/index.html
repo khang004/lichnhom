@@ -27,8 +27,13 @@
     <code>public/js/firebase-config.js</code> theo hướng dẫn trong <code>README.md</code>.
   </div>
 
-  <!-- Màn hình tải ban đầu -->
-  <div id="loading-view" class="loading-view">
+  <!-- Splash logo hiển thị khi mở ứng dụng -->
+  <div id="splash-view" class="splash-view" aria-label="Lịch Nhóm">
+    <img src="icons/icon-192.png" alt="Logo Lịch Nhóm" />
+  </div>
+
+  <!-- Màn hình tải lịch sau khi xác thực tài khoản -->
+  <div id="loading-view" class="loading-view hidden">
     <div class="spinner"></div>
     <p>Đang tải Lịch Nhóm...</p>
   </div>
@@ -63,10 +68,23 @@
         </div>
         <label class="checkbox-row">
           <input id="login-remember" type="checkbox" />
-          <span>Nhớ tài khoản và mật khẩu trên máy này</span>
+          <span>Nhớ email trên máy này</span>
         </label>
         <p id="login-error" class="form-error hidden"></p>
         <button id="login-submit" type="submit" class="btn btn-primary btn-full">Đăng nhập</button>
+        <button id="btn-forgot-password" type="button" class="btn btn-ghost btn-full">Quên mật khẩu?</button>
+      </form>
+
+      <form id="reset-password-form" class="form-stack hidden">
+        <p>Nhập email đã đăng ký để nhận liên kết đặt lại mật khẩu.</p>
+        <div class="form-group">
+          <label for="reset-email">Email</label>
+          <input id="reset-email" type="email" inputmode="email" autocomplete="email" required placeholder="ten@nhom.vn" />
+        </div>
+        <p id="reset-password-error" class="form-error hidden" role="alert"></p>
+        <p id="reset-password-success" class="hidden" role="status"></p>
+        <button id="reset-password-submit" type="submit" class="btn btn-primary btn-full">Gửi email đặt lại mật khẩu</button>
+        <button id="btn-back-to-login" type="button" class="btn btn-ghost btn-full">Quay lại đăng nhập</button>
       </form>
 
       <form id="register-form" class="form-stack hidden">
@@ -517,6 +535,10 @@
               </button>
             </div>
           </div>
+          <button id="profile-forgot-password" type="button" class="btn btn-outline btn-full">Quên mật khẩu?</button>
+          <p>Gửi liên kết đặt lại mật khẩu đến email tài khoản của bạn.</p>
+          <p id="profile-reset-error" class="form-error hidden" role="alert"></p>
+          <p id="profile-reset-success" class="hidden" role="status"></p>
         </div>
 
         <p id="profile-form-error" class="form-error hidden"></p>

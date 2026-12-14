@@ -1,0 +1,188 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, verify } from 'node:crypto';
+import worker, { datesForMorning, sendMorningNotifications } from './worker.js';
+
+const str = stringValue => ({ stringValue });
+const bool = booleanValue => ({ booleanValue });
+const stamp = timestampValue => ({ timestampValue });
+const fresh = () => stamp(new Date().toISOString());
+const doc = (id, fields) => ({ document: { name: 'projects/test/databases/(default)/documents/' + id, fields } });
+const env = {
+  FIREBASE_PROJECT_ID: 'test', FIREBASE_WEB_API_KEY: 'web-key', ONESIGNAL_APP_ID: 'app',
+  ONESIGNAL_REST_API_KEY: 'secret', ALLOWED_ORIGINS: 'https://app.example', APP_URL: 'https://app.example/',
+  PUSH_RATE_LIMITER: { limit: async () => ({ success: true }) }
+};
+const user = { name: str('Khang'), active: bool(true), groupId: str('G1'), role: str('member'), groupJoinedAt: fresh() };
+const appointment = { groupId: str('G1'), status: str('active'), createdBy: str('u1'), createdAt: fresh(),
+  customerName: str('Khách A'), date: str('2026-12-16'), startTime: str('08:00'), endTime: str('09:00') };
+function request(path, body = { appointmentId: 'a1' }, origin = 'https://app.example') {
+  return new Request('https://worker.example' + path, { method: 'POST', headers: {
+    Origin: origin, Authorization: 'Bearer firebase-token', 'Content-Type': 'application/json'
+  }, body: JSON.stringify(body) });
+}
+function setup(t, options = {}) {
+  const pushes = [];
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : {};
+    if (String(url).includes('accounts:lookup')) return Response.json({ users: [{ localId: 'u1' }] });
+    if (String(url).endsWith('/users/u1')) return Response.json({ fields: options.user || user });
+    if (String(url).endsWith('/users/u2')) return Response.json({ fields: options.member || { ...user, name: str('Lan') } });
+    if (String(url).endsWith('/groups/G1')) return Response.json({ fields: { name: str('Makeup'), active: bool(!options.disbanded) } });
+    if (String(url).endsWith('/appointments/a1')) return Response.json({ fields: options.appointment || appointment });
+    if (String(url).endsWith(':runQuery')) {
+      const collection = body.structuredQuery.from[0].collectionId;
+      if (collection === 'users') {
+        const group = body.structuredQuery.where.fieldFilter.value.stringValue;
+        return Response.json([doc('users/' + group + '-member', { active: bool(true) }), doc('users/disabled', { active: bool(false) })]);
+      }
+      if (collection === 'groups') return Response.json(options.groups || [doc('groups/G1', { name: str('Makeup'), active: bool(true) })]);
+      if (collection === 'appointments') {
+        assert.deepEqual(body.structuredQuery.where.fieldFilter.value.arrayValue.values.map(v => v.stringValue), ['2026-12-14', '2026-12-16']);
+        return Response.json(options.appointments || []);
+      }
+    }
+    if (String(url).includes('api.onesignal.com')) {
+      pushes.push(body);
+      if (options.pushFailure) return Response.json({ errors: ['failure'] }, { status: 500 });
+      if (options.noDevice) return Response.json({ id: '', errors: ['No subscriptions'] });
+      return Response.json({ id: 'push-id' });
+    }
+    throw new Error('Unexpected fetch: ' + url);
+  });
+  return pushes;
+}
+test('6h VN uses the next UTC calendar day and handles year/leap boundaries', () => {
+  assert.deepEqual(datesForMorning(Date.parse('2026-12-13T23:00:00Z')), { today: '2026-12-14', ahead: '2026-12-16' });
+  assert.deepEqual(datesForMorning(Date.parse('2026-12-31T23:00:00Z')), { today: '2027-01-01', ahead: '2027-01-03' });
+  assert.deepEqual(datesForMorning(Date.parse('2028-02-27T23:00:00Z')), { today: '2028-02-28', ahead: '2028-03-01' });
+});
+test('new appointment resolves actor and current active recipients from Firestore; retries have the same key', async t => {
+  const pushes = setup(t);
+  for (let i = 0; i < 2; i++) assert.equal((await worker.fetch(request('/notify-new', { appointmentId: 'a1', groupId: 'ATTACK', title: 'forged' }), env)).status, 200);
+  assert.deepEqual(pushes[0].include_aliases.external_id, ['G1-member']);
+  assert.match(pushes[0].contents.vi, /Khang vừa đặt lịch/);
+  assert.equal(pushes[0].idempotency_key, pushes[1].idempotency_key);
+  assert.match(pushes[0].idempotency_key, /^[a-f0-9-]{36}$/);
+});
+test('cancellation requires the actual cancelling actor and a cancelled document', async t => {
+  const pushes = setup(t, { appointment: { ...appointment, status: str('cancelled'), cancelledBy: str('u1'), cancelledAt: fresh() } });
+  assert.equal((await worker.fetch(request('/notify-cancelled'), env)).status, 200);
+  assert.match(pushes[0].contents.vi, /Khang đã hủy lịch/);
+});
+test('cannot announce someone else cancelling or a different group appointment', async t => {
+  const pushes = setup(t, { appointment: { ...appointment, groupId: str('G2'), cancelledBy: str('u2'), status: str('cancelled'), cancelledAt: fresh() } });
+  assert.equal((await worker.fetch(request('/notify-cancelled'), env)).status, 403);
+  assert.equal(pushes.length, 0);
+});
+test('joining uses the protected membership timestamp; profile changes cannot create a new event key', async t => {
+  const pushes = setup(t);
+  assert.equal((await worker.fetch(request('/notify-joined', {}), env)).status, 200);
+  assert.equal((await worker.fetch(request('/notify-joined', {}), env)).status, 200);
+  assert.equal(pushes[0].idempotency_key, pushes[1].idempotency_key);
+  assert.match(pushes[0].contents.vi, /Khang vừa tham gia nhóm Makeup/);
+});
+test('ordinary members cannot announce another member joining', async t => {
+  const pushes = setup(t);
+  assert.equal((await worker.fetch(request('/notify-joined', { memberId: 'u2' }), env)).status, 403);
+  assert.equal(pushes.length, 0);
+});
+test('leader can announce the new account they added to their own group', async t => {
+  const pushes = setup(t, { user: { ...user, role: str('leader') } });
+  assert.equal((await worker.fetch(request('/notify-joined', { memberId: 'u2' }), env)).status, 200);
+  assert.match(pushes[0].contents.vi, /Lan vừa tham gia/);
+});
+test('stale membership cannot send pushes', async t => {
+  const pushes = setup(t, { user: { ...user, groupJoinedAt: stamp('2000-01-01T00:00:00Z') } });
+  assert.equal((await worker.fetch(request('/notify-joined', {}), env)).status, 403);
+  assert.equal(pushes.length, 0);
+});
+test('a disbanded group cannot send pushes', async t => {
+  const pushes = setup(t, { disbanded: true });
+  assert.equal((await worker.fetch(request('/notify-new'), env)).status, 403);
+  assert.equal(pushes.length, 0);
+});
+test('rate limiting and origin checks stop requests before sending', async t => {
+  const pushes = setup(t);
+  const blocked = { ...env, PUSH_RATE_LIMITER: { limit: async () => ({ success: false }) } };
+  assert.equal((await worker.fetch(request('/notify-new'), blocked)).status, 429);
+  assert.equal((await worker.fetch(request('/notify-new', {}, 'https://other.example'), env)).status, 403);
+  assert.equal(pushes.length, 0);
+});
+test('a provider response without delivery targets is reported as failure', async t => {
+  setup(t, { noDevice: true });
+  assert.equal((await worker.fetch(request('/notify-new'), env)).status, 502);
+});
+test('6h digest and two-day reminders are isolated per group; cancelled appointments excluded', async t => {
+  const pushes = setup(t, {
+    groups: [doc('groups/G1', { active: bool(true) }), doc('groups/G2', { active: bool(true) }), doc('groups/G3', { active: bool(false) })],
+    appointments: [
+      doc('appointments/today', { ...appointment, date: str('2026-12-14') }),
+      doc('appointments/ahead', appointment),
+      doc('appointments/cancelled', { ...appointment, status: str('cancelled') }),
+      doc('appointments/other', { ...appointment, groupId: str('G2'), date: str('2026-12-14'), customerName: str('Khách B') })
+    ]
+  });
+  const time = Date.parse('2026-12-13T23:00:00Z');
+  await sendMorningNotifications(env, 'admin-token', time);
+  assert.equal(pushes.length, 3);
+  assert.match(pushes[0].contents.vi, /1 lịch hôm nay/);
+  assert.match(pushes[1].headings.vi, /trước 2 ngày/);
+  assert.deepEqual(pushes[1].include_aliases.external_id, ['G1-member']);
+  assert.deepEqual(pushes[2].include_aliases.external_id, ['G2-member']);
+  assert.doesNotMatch(pushes[2].contents.vi, /Khách A/);
+  await sendMorningNotifications(env, 'admin-token', time);
+  assert.deepEqual(pushes.slice(0, 3).map(p => p.idempotency_key), pushes.slice(3).map(p => p.idempotency_key));
+  assert.notEqual(pushes[0].idempotency_key, pushes[1].idempotency_key);
+});
+test('daily digest is still sent when a group has no appointments', async t => {
+  const pushes = setup(t);
+  await sendMorningNotifications(env, 'admin-token', Date.parse('2026-12-13T23:00:00Z'));
+  assert.equal(pushes.length, 1);
+  assert.match(pushes[0].contents.vi, /chưa có lịch hôm nay/);
+});
+test('a failed push does not prevent attempting other groups or the two-day reminders', async t => {
+  const pushes = setup(t, { pushFailure: true, appointments: [doc('appointments/ahead', appointment)],
+    groups: [doc('groups/G1', {}), doc('groups/G2', {})] });
+  await assert.rejects(sendMorningNotifications(env, 'admin-token', Date.parse('2026-12-13T23:00:00Z')), /chưa gửi được/);
+  assert.equal(pushes.length, 3);
+});
+test('cron requires service account credentials and propagates setup failure', async () => {
+  let pending;
+  await worker.scheduled({ scheduledTime: Date.now() }, env, { waitUntil: p => { pending = p; } });
+  await assert.rejects(pending, /FIREBASE_SERVICE_ACCOUNT/);
+});
+
+test('cron signs a valid service-account JWT and uses the access token for Firestore', async t => {
+  const pushes = setup(t);
+  const firestoreFetch = globalThis.fetch;
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const account = { project_id: 'test', client_email: 'cron@test.iam.gserviceaccount.com',
+    private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
+  let oauthCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (String(url) === 'https://oauth2.googleapis.com/token') {
+      oauthCalls++;
+      const params = new URLSearchParams(init.body);
+      assert.equal(params.get('grant_type'), 'urn:ietf:params:oauth:grant-type:jwt-bearer');
+      const parts = params.get('assertion').split('.');
+      const claims = JSON.parse(Buffer.from(parts[1], 'base64url'));
+      assert.equal(claims.iss, account.client_email);
+      assert.equal(claims.scope, 'https://www.googleapis.com/auth/datastore');
+      assert.equal(claims.exp - claims.iat, 3600);
+      assert.equal(verify('RSA-SHA256', Buffer.from(parts[0] + '.' + parts[1]), publicKey, Buffer.from(parts[2], 'base64url')), true);
+      return Response.json({ access_token: 'cron-access-token', expires_in: 3600 });
+    }
+    if (String(url).includes('firestore.googleapis.com')) assert.equal(init.headers.Authorization, 'Bearer cron-access-token');
+    return firestoreFetch(url, init);
+  });
+  const cronEnv = { ...env, FIREBASE_SERVICE_ACCOUNT: JSON.stringify(account) };
+  for (let i = 0; i < 2; i++) {
+    let pending;
+    await worker.scheduled({ scheduledTime: Date.parse('2026-12-13T23:00:00Z') }, cronEnv, { waitUntil: p => { pending = p; } });
+    await pending;
+  }
+  assert.equal(oauthCalls, 1);
+  assert.equal(pushes.length, 2);
+  assert.equal(pushes[0].idempotency_key, pushes[1].idempotency_key);
+});

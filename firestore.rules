@@ -1,176 +1,192 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-
-    function isSignedIn() {
-      return request.auth != null;
+    function signedIn() { return request.auth != null; }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function active() { return signedIn() && me().active == true && me().groupId is string && me().groupId.size() > 0 && groupExists(me().groupId); }
+    function leader() { return active() && me().role == 'leader'; }
+    function groupExists(code) { return exists(/databases/$(database)/documents/groups/$(code)) && get(/databases/$(database)/documents/groups/$(code)).data.get('active', true) == true; }
+    function creator(code) { return groupExists(code) && get(/databases/$(database)/documents/groups/$(code)).data.createdBy == request.auth.uid; }
+    function validProfile(d) {
+      return d.keys().hasOnly(['name','email','role','color','avatarUrl','groupId','groupName','groupJoinedAt','active','createdAt','updatedAt'])
+        && d.name is string && d.name.size() > 0 && d.name.size() <= 100
+        && d.email is string && d.email.size() <= 254
+        && d.role in ['leader','member'] && d.active is bool
+        && d.color is string && d.color.matches('^#[0-9a-fA-F]{6}$')
+        && d.get('avatarUrl', '') is string && d.get('avatarUrl', '').size() <= 100000
+        && d.get('groupId', '') is string && d.get('groupName', '') is string;
     }
-
-    function userExists() {
-      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    function joinAllowed(d) {
+      return (d.role == 'member' && (d.groupId == '' || groupExists(d.groupId)))
+        || (d.role == 'leader' && creator(d.groupId));
     }
-
-    function userData() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    function validMembershipChange(before, after) {
+      return before.get('groupId', '') == after.get('groupId', '')
+        ? before.get('groupJoinedAt', null) == after.get('groupJoinedAt', null)
+        : (after.groupId == '' ? after.get('groupJoinedAt', null) == null : after.groupJoinedAt == request.time);
     }
-
-    function isActiveUser() {
-      return isSignedIn()
-        && userExists()
-        && userData().active != false
-        && userData().groupId is string
-        && userData().groupId.size() > 0;
-    }
-
-    function isLeader() {
-      return isActiveUser() && userData().role == 'leader';
-    }
-
-    function groupExists(code) {
-      return exists(/databases/$(database)/documents/groups/$(code));
-    }
-
-    function isGroupCreator(code) {
-      return groupExists(code) && get(/databases/$(database)/documents/groups/$(code)).data.createdBy == request.auth.uid;
-    }
-
-    // Nhóm làm việc & mã mời (chỉ kiểm tra theo đúng mã, không cho list toàn bộ)
-    match /groups/{groupCode} {
-      allow get: if isSignedIn();
+    match /groups/{code} {
+      allow get: if signedIn();
       allow list: if false;
-      allow create: if isSignedIn()
-        && !groupExists(groupCode)
-        && groupCode.matches('^[A-Z0-9-]{4,20}$')
-        && request.resource.data.code == groupCode
-        && request.resource.data.name is string
-        && request.resource.data.name.size() > 0
-        && request.resource.data.createdBy == request.auth.uid;
-      allow update: if isLeader() && userData().groupId == groupCode;
-      allow delete: if isLeader() && userData().groupId == groupCode;
-    }
-
-    // Hồ sơ thành viên (chỉ đọc/quản lý trong cùng groupId)
-    match /users/{userId} {
-      allow read: if isSignedIn()
-        && (request.auth.uid == userId || (isActiveUser() && resource.data.groupId == userData().groupId));
-
-      allow create: if (isLeader() && request.resource.data.groupId == userData().groupId)
-        || (
-          isActiveUser()
-          && request.auth.uid == userId
-          && resource.data.role != 'leader'
-          && request.resource.data.groupId == ''
-          && request.resource.data.role == 'member'
-        )
-        || (
-          isLeader()
-          && resource.data.groupId == userData().groupId
-          && request.resource.data.groupId == ''
-          && request.resource.data.role == 'member'
-        )
-        || (
-          isSignedIn()
-          && request.auth.uid == userId
-          && request.resource.data.active == true
-          && request.resource.data.name is string
-          && request.resource.data.name.size() > 0
-          && (
-            (request.resource.data.role == 'member' && (!('groupId' in request.resource.data) || request.resource.data.groupId == '' || groupExists(request.resource.data.groupId)))
-            || (request.resource.data.role == 'leader' && request.resource.data.groupId is string && isGroupCreator(request.resource.data.groupId))
-          )
-        );
-
-      allow update: if (
-          isLeader()
-          && resource.data.groupId == userData().groupId
-          && request.resource.data.groupId == userData().groupId
-        )
-        || (
-          isActiveUser()
-          && request.auth.uid == userId
-          && request.resource.data.groupId == resource.data.groupId
-          && request.resource.data.role == resource.data.role
-          && request.resource.data.active == resource.data.active
-          && request.resource.data.email == resource.data.email
-        )
-        || (
-          isActiveUser()
-          && request.auth.uid == userId
-          && resource.data.role != 'leader'
-          && request.resource.data.groupId == ''
-          && request.resource.data.role == 'member'
-        )
-        || (
-          isLeader()
-          && resource.data.groupId == userData().groupId
-          && request.resource.data.groupId == ''
-          && request.resource.data.role == 'member'
-        )
-        || (
-          isSignedIn()
-          && request.auth.uid == userId
-          && (!('groupId' in resource.data) || resource.data.groupId == '')
-          && (
-            (request.resource.data.role == 'member' && (!('groupId' in request.resource.data) || request.resource.data.groupId == '' || groupExists(request.resource.data.groupId)))
-            || (request.resource.data.role == 'leader' && request.resource.data.groupId is string && isGroupCreator(request.resource.data.groupId))
-          )
-        );
-
+      allow create: if signedIn() && me().active == true && me().get('groupId', '') == ''
+        && code.matches('^[A-Z0-9-]{4,20}$')
+        && request.resource.data.keys().hasOnly(['code','name','createdBy','createdAt','active'])
+        && request.resource.data.active == true && request.resource.data.code == code && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100
+        && request.resource.data.createdAt == request.time;
+      allow update: if leader() && me().groupId == code
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','active'])
+        && request.resource.data.get('active', true) is bool
+        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100;
       allow delete: if false;
     }
-
-    // Lịch hẹn (tách biệt hoàn toàn theo groupId, không cho phép xoá)
-    match /appointments/{apptId} {
-      allow read: if isActiveUser() && resource.data.groupId == userData().groupId;
-
-      allow create: if isActiveUser()
-        && request.resource.data.groupId == userData().groupId
-        && request.resource.data.status == 'active'
+    match /users/{uid} {
+      allow read: if signedIn() && (uid == request.auth.uid || (active() && resource.data.groupId == me().groupId));
+      allow create: if signedIn() && validProfile(request.resource.data)
+        && request.resource.data.active == true && request.resource.data.createdAt == request.time
+        && (request.resource.data.groupId == '' ? request.resource.data.get('groupJoinedAt', null) == null : request.resource.data.groupJoinedAt == request.time)
+        && ((uid == request.auth.uid && request.resource.data.email == request.auth.token.email && joinAllowed(request.resource.data))
+          || (leader() && request.resource.data.groupId == me().groupId));
+      allow update: if signedIn() && validProfile(request.resource.data)
+        && validMembershipChange(resource.data, request.resource.data)
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.get('createdAt', null) == resource.data.get('createdAt', null)
+        && (
+          (uid == request.auth.uid && resource.data.active == true
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','color','avatarUrl','updatedAt']))
+          || (leader() && resource.data.groupId == me().groupId
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','color','avatarUrl','role','active','groupId','groupName','groupJoinedAt','updatedAt'])
+            && (request.resource.data.groupId == me().groupId || (request.resource.data.groupId == '' && request.resource.data.role == 'member')))
+          || (uid == request.auth.uid && resource.data.active == true
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['groupId','groupName','groupJoinedAt','role','updatedAt'])
+            && ((resource.data.get('groupId', '') == '' && joinAllowed(request.resource.data))
+              || ((resource.data.role == 'member' || !groupExists(resource.data.groupId)) && request.resource.data.groupId == '' && request.resource.data.role == 'member')))
+        );
+      allow delete: if false;
+    }
+    function lockId(d) { return d.groupId + '_' + d.assigneeId + '_' + d.date; }
+    function validAppointment(d) {
+      return d.keys().hasOnly(['groupId','assigneeId','customerName','customerPhone','service','location','date','startTime','endTime','startMin','endMin','price','status','createdBy','createdAt','updatedAt','updatedBy','cancelReason','cancelledBy','cancelledAt'])
+        && d.date is string && d.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && d.startMin is int && d.endMin is int && d.startMin >= 0 && d.endMin <= 1439 && d.startMin < d.endMin
+        && d.startTime is string && d.startTime.matches('^[0-2][0-9]:[0-5][0-9]$')
+        && d.endTime is string && d.endTime.matches('^[0-2][0-9]:[0-5][0-9]$')
+        && d.startMin == int(d.startTime.split(':')[0]) * 60 + int(d.startTime.split(':')[1])
+        && d.endMin == int(d.endTime.split(':')[0]) * 60 + int(d.endTime.split(':')[1])
+        && d.price is number && d.price >= 0 && d.price <= 1000000000000
+        && d.customerName is string && d.customerName.size() > 0 && d.customerName.size() <= 200
+        && d.customerPhone is string && d.customerPhone.size() > 0 && d.customerPhone.size() <= 50
+        && d['service'] is string && d['service'].size() > 0 && d['service'].size() <= 500
+        && d.location is string && d.location.size() > 0 && d.location.size() <= 1000;
+    }
+    function validAssignee(d) {
+      let u = get(/databases/$(database)/documents/users/$(d.assigneeId)).data;
+      return u.active == true && u.groupId == d.groupId;
+    }
+    function reserved(d, id) {
+      let key = lockId(d);
+      let lock = getAfter(/databases/$(database)/documents/dayLocks/$(key)).data;
+      return lock.groupId == d.groupId && lock.assigneeId == d.assigneeId && lock.date == d.date
+        && lock.slots[id] == {'startMin': d.startMin, 'endMin': d.endMin};
+    }
+    function released(d, id) {
+      let key = lockId(d);
+      return !(id in getAfter(/databases/$(database)/documents/dayLocks/$(key)).data.slots);
+    }
+    match /appointments/{id} {
+      allow read: if active() && resource.data.groupId == me().groupId;
+      allow create: if active() && groupExists(me().groupId) && validAppointment(request.resource.data)
+        && request.resource.data.groupId == me().groupId && request.resource.data.status == 'active'
         && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.startMin is int
-        && request.resource.data.endMin is int
-        && request.resource.data.startMin < request.resource.data.endMin
-        && (isLeader() || request.resource.data.assigneeId == request.auth.uid);
-
-      allow update: if isActiveUser()
-        && resource.data.groupId == userData().groupId
-        && request.resource.data.groupId == resource.data.groupId
-        && (isLeader() || (resource.data.assigneeId == request.auth.uid && request.resource.data.assigneeId == request.auth.uid))
-        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time
+        && !request.resource.data.keys().hasAny(['cancelledBy','cancelledAt','cancelReason','updatedBy'])
+        && (leader() || request.resource.data.assigneeId == request.auth.uid)
+        && validAssignee(request.resource.data) && reserved(request.resource.data, id);
+      allow update: if active() && resource.data.groupId == me().groupId
+        && resource.data.status == 'active' && request.resource.data.groupId == resource.data.groupId
+        && request.resource.data.createdBy == resource.data.createdBy && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (leader() || (resource.data.assigneeId == request.auth.uid && request.resource.data.assigneeId == request.auth.uid))
         && (
-          request.resource.data.status == 'cancelled'
-          || (
-            resource.data.status == 'active'
-            && request.resource.data.status == 'active'
-            && request.resource.data.startMin is int
-            && request.resource.data.endMin is int
-            && request.resource.data.startMin < request.resource.data.endMin
-          )
+          (request.resource.data.status == 'cancelled'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','cancelReason','cancelledBy','cancelledAt','updatedAt'])
+            && request.resource.data.cancelledBy == request.auth.uid && request.resource.data.cancelledAt == request.time
+            && request.resource.data.cancelReason is string && request.resource.data.cancelReason.size() <= 1000
+            && released(resource.data, id))
+          || (request.resource.data.status == 'active' && groupExists(me().groupId)
+            && validAppointment(request.resource.data) && validAssignee(request.resource.data)
+            && request.resource.data.updatedBy == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assigneeId','customerName','customerPhone','service','location','date','startTime','endTime','startMin','endMin','price','updatedBy','updatedAt'])
+            && reserved(request.resource.data, id)
+            && (lockId(request.resource.data) == lockId(resource.data) || released(resource.data, id)))
         );
-
       allow delete: if false;
     }
-
-    // Khoá khung giờ theo người + ngày (tách biệt theo groupId)
-    match /dayLocks/{lockId} {
-      allow read: if isActiveUser()
-        && (
-          resource == null
-          || !('groupId' in resource.data)
-          || resource.data.groupId == userData().groupId
-        );
-
-      allow create, update: if isActiveUser()
-        && request.resource.data.groupId == userData().groupId
-        && (
-          isLeader()
-          || (
-            request.resource.data.assigneeId == request.auth.uid
-            && lockId.matches('^' + request.auth.uid + '_[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-          )
-        );
-
+    // Every slot is checked, in time order, including writes made directly via REST.
+    function validSlotValue(slot, previousEnd) {
+      return slot.keys().hasOnly(['startMin','endMin'])
+        && slot.startMin is int && slot.endMin is int
+        && slot.startMin >= previousEnd && slot.endMin <= 1439
+        && slot.startMin < slot.endMin;
+    }
+    function validSlot(d, i) {
+      return d.sortedIds.size() <= i || validSlotValue(d.slots[d.sortedIds[i]],
+        i == 0 ? 0 : d.slots[d.sortedIds[i - 1]].endMin);
+    }
+    function previousSlots(d) {
+      let oldKey = d.assigneeId + '_' + d.date;
+      return resource != null ? resource.data.slots
+        : (exists(/databases/$(database)/documents/dayLocks/$(oldKey))
+          && get(/databases/$(database)/documents/dayLocks/$(oldKey)).data.get('groupId', '') == d.groupId
+          ? get(/databases/$(database)/documents/dayLocks/$(oldKey)).data.slots : {});
+    }
+    function changedSlotMatches(d) {
+      let a = getAfter(/databases/$(database)/documents/appointments/$(d.appointmentId)).data;
+      return a.groupId == d.groupId && (leader() || a.assigneeId == request.auth.uid)
+        && (a.status == 'active' && a.assigneeId == d.assigneeId && a.date == d.date
+          ? d.slots[d.appointmentId] == {'startMin': a.startMin, 'endMin': a.endMin}
+          : !(d.appointmentId in d.slots));
+    }
+    match /dayLocks/{id} {
+      allow get: if active() && (resource == null || resource.data.groupId == me().groupId);
+      allow list: if false;
+      allow create, update: if active()
+        && request.resource.data.keys().hasOnly(['groupId','assigneeId','date','slots','sortedIds','appointmentId','updatedAt'])
+        && request.resource.data.groupId == me().groupId && id == lockId(request.resource.data)
+        && (resource == null || (resource.data.groupId == request.resource.data.groupId && resource.data.assigneeId == request.resource.data.assigneeId && resource.data.date == request.resource.data.date))
+        && (leader() || request.resource.data.assigneeId == request.auth.uid)
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.appointmentId is string
+        && request.resource.data.slots is map && request.resource.data.sortedIds is list
+        && request.resource.data.sortedIds.toSet().size() == request.resource.data.sortedIds.size()
+        && request.resource.data.slots.keys().toSet() == request.resource.data.sortedIds.toSet()
+        && request.resource.data.slots.diff(previousSlots(request.resource.data)).affectedKeys().hasOnly([request.resource.data.appointmentId])
+        && changedSlotMatches(request.resource.data)
+        && ((request.resource.data.sortedIds.size() <= 16 && ordered(request.resource.data))
+          || (request.resource.data.slots.size() > 16
+            && previousSlots(request.resource.data).size() > request.resource.data.slots.size()
+            && !(request.resource.data.appointmentId in request.resource.data.slots)));
       allow delete: if false;
+    }
+    function ordered(d) {
+      return true
+          && validSlot(d, 0)
+          && validSlot(d, 1)
+          && validSlot(d, 2)
+          && validSlot(d, 3)
+          && validSlot(d, 4)
+          && validSlot(d, 5)
+          && validSlot(d, 6)
+          && validSlot(d, 7)
+          && validSlot(d, 8)
+          && validSlot(d, 9)
+          && validSlot(d, 10)
+          && validSlot(d, 11)
+          && validSlot(d, 12)
+          && validSlot(d, 13)
+          && validSlot(d, 14)
+          && validSlot(d, 15);
     }
   }
 }

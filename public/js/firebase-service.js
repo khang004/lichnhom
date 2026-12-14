@@ -5,7 +5,10 @@ import {
   signOut,
   onAuthStateChanged,
   createUserWithEmailAndPassword,
-  updatePassword
+  updatePassword,
+  sendPasswordResetEmail,
+  setPersistence,
+  browserLocalPersistence
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
 import {
   getFirestore,
@@ -14,7 +17,7 @@ import {
   getDoc,
   setDoc,
   updateDoc,
-  deleteDoc,
+  writeBatch,
   query,
   where,
   orderBy,
@@ -32,6 +35,8 @@ let auth = null;
 let db = null;
 let registrationInProgress = false;
 let authListenerCallback = null;
+let unsubscribeProfile = null;
+let restartProfileListener = null;
 
 export function initFirebase() {
   if (!isFirebaseConfigured()) {
@@ -48,7 +53,8 @@ export function initFirebase() {
 export function subscribeAuth(callback) {
   authListenerCallback = callback;
   if (!auth) return () => {};
-  return onAuthStateChanged(auth, async (firebaseUser) => {
+  const handleAuth = async (firebaseUser) => {
+    if (unsubscribeProfile) { unsubscribeProfile(); unsubscribeProfile = null; }
     if (registrationInProgress) return;
     if (!firebaseUser) {
       callback(null);
@@ -56,43 +62,75 @@ export function subscribeAuth(callback) {
     }
     try {
       const userRef = doc(db, 'users', firebaseUser.uid);
-      const userSnap = await getDoc(userRef);
-      if (!userSnap.exists()) {
+      unsubscribeProfile = onSnapshot(userRef, (userSnap) => {
+        if (registrationInProgress || auth.currentUser?.uid !== firebaseUser.uid) return;
+        if (!userSnap.exists()) {
+          callback({
+            uid: firebaseUser.uid,
+            email: firebaseUser.email,
+            missingProfile: true
+          });
+          return;
+        }
+        const data = userSnap.data();
         callback({
           uid: firebaseUser.uid,
-          email: firebaseUser.email,
-          missingProfile: true
+          email: firebaseUser.email || data.email || '',
+          name: data.name || 'Thành viên',
+          role: data.role === 'leader' ? 'leader' : 'member',
+          color: data.color || '#db2777',
+          avatarUrl: data.avatarUrl || '',
+          groupId: data.groupId || '',
+          groupName: data.groupName || '',
+          active: data.active !== false
         });
-        return;
-      }
-      const data = userSnap.data();
-      callback({
-        uid: firebaseUser.uid,
-        email: firebaseUser.email || data.email || '',
-        name: data.name || 'Thành viên',
-        role: data.role === 'leader' ? 'leader' : 'member',
-        color: data.color || '#db2777',
-        avatarUrl: data.avatarUrl || '',
-        groupId: data.groupId || '',
-        groupName: data.groupName || '',
-        active: data.active !== false
-      });
+      }, (err) => callback({ uid: firebaseUser.uid, email: firebaseUser.email, error: err }));
     } catch (err) {
       console.error('Lỗi tải hồ sơ người dùng:', err);
       callback({ uid: firebaseUser.uid, email: firebaseUser.email, error: err });
     }
-  });
+  };
+  restartProfileListener = handleAuth;
+  const unsubscribeAuth = onAuthStateChanged(auth, handleAuth);
+  return () => { unsubscribeAuth(); unsubscribeProfile?.(); };
 }
 
 export async function loginWithEmail(email, password) {
+  await setPersistence(auth, browserLocalPersistence);
   return signInWithEmailAndPassword(auth, email.trim(), password);
+}
+
+const RESET_COOLDOWN_KEY = 'makeup_password_reset_next_allowed';
+const RESET_COOLDOWN_MS = 60000;
+let resetNextAllowedAt = 0;
+
+export function getPasswordResetWaitSeconds() {
+  try {
+    const saved = Number(localStorage.getItem(RESET_COOLDOWN_KEY));
+    if (Number.isFinite(saved)) resetNextAllowedAt = Math.max(resetNextAllowedAt, saved);
+  } catch (_) { /* Vẫn áp dụng thời gian chờ trong phiên nếu không lưu được. */ }
+  return Math.max(0, Math.ceil((resetNextAllowedAt - Date.now()) / 1000));
+}
+
+export async function resetPasswordWithEmail(email) {
+  if (!auth) throw new Error('Vui lòng cấu hình Firebase trước khi đặt lại mật khẩu.');
+  if (getPasswordResetWaitSeconds() > 0) {
+    const error = new Error('Vui lòng chờ trước khi gửi lại.');
+    error.code = 'auth/reset-cooldown';
+    throw error;
+  }
+  // Giới hạn mọi lần thử, kể cả khi lỗi, trước khi bắt đầu gọi Firebase.
+  resetNextAllowedAt = Date.now() + RESET_COOLDOWN_MS;
+  try { localStorage.setItem(RESET_COOLDOWN_KEY, String(resetNextAllowedAt)); } catch (_) {}
+  auth.languageCode = 'vi';
+  return sendPasswordResetEmail(auth, email.trim());
 }
 
 function generateInviteCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let suffix = '';
-  for (let i = 0; i < 4; i++) {
-    suffix += chars[Math.floor(Math.random() * chars.length)];
+  for (let i = 0; i < 8; i++) {
+    suffix += chars[crypto.getRandomValues(new Uint32Array(1))[0] % chars.length];
   }
   return `LN-${suffix}`;
 }
@@ -110,6 +148,7 @@ async function createUniqueGroup(groupName, uid) {
         code,
         name: cleanGroupName,
         createdBy: uid,
+        active: true,
         createdAt: serverTimestamp()
       });
       return { groupId: code, groupName: cleanGroupName };
@@ -126,6 +165,7 @@ async function verifyInviteCode(rawCode) {
     throw new Error('Mã mời nhóm không tồn tại. Vui lòng kiểm tra lại.');
   }
   const data = snap.data();
+  if (data.active === false) throw new Error('Nhóm này đã giải tán.');
   return { groupId: code, groupName: data.name || code };
 }
 
@@ -146,6 +186,7 @@ export async function assignGroupToCurrentUser({ uid, mode, groupName, inviteCod
   await updateDoc(doc(db, 'users', uid), {
     groupId: groupInfo.groupId,
     groupName: groupInfo.groupName,
+    groupJoinedAt: serverTimestamp(),
     role,
     updatedAt: serverTimestamp()
   });
@@ -198,6 +239,7 @@ export async function registerWithEmail({ name, email, password, color }) {
         active: true
       });
     }
+    restartProfileListener?.(cred.user);
     return cred.user;
   } catch (err) {
     registrationInProgress = false;
@@ -212,6 +254,11 @@ export async function registerWithEmail({ name, email, password, color }) {
     }
     throw err;
   }
+}
+
+export async function getCurrentIdToken() {
+  if (!auth?.currentUser) throw new Error('Vui lòng đăng nhập lại.');
+  return auth.currentUser.getIdToken();
 }
 
 export async function logoutUser() {
@@ -239,7 +286,7 @@ export function subscribeUsers(groupId, callback, onError) {
 }
 
 export function subscribeAppointmentsRange(groupId, startDate, endDate, callback, onError) {
-  const q = query(collection(db, 'appointments'), where('groupId', '==', groupId));
+  const q = query(collection(db, 'appointments'), where('groupId', '==', groupId), where('date', '>=', startDate), where('date', '<=', endDate), orderBy('date'), orderBy('startMin'));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -263,18 +310,9 @@ export function subscribeAppointmentsRange(groupId, startDate, endDate, callback
 }
 
 export async function findNextActiveAppointmentDate(groupId, afterDate) {
-  const q = query(collection(db, 'appointments'), where('groupId', '==', groupId));
+  const q = query(collection(db, 'appointments'), where('groupId', '==', groupId), where('status', '==', 'active'), where('date', '>', afterDate), orderBy('date'), limit(1));
   const snap = await getDocs(q);
-  let earliest = null;
-  for (const d of snap.docs) {
-    const data = d.data();
-    if (data.status === 'active' && data.date > afterDate) {
-      if (!earliest || data.date < earliest) {
-        earliest = data.date;
-      }
-    }
-  }
-  return earliest;
+  return snap.docs[0]?.data().date || null;
 }
 
 function validateAppointmentInput(input) {
@@ -286,7 +324,7 @@ function validateAppointmentInput(input) {
   if (endMin <= startMin) {
     throw new Error('Giờ kết thúc phải sau giờ bắt đầu.');
   }
-  if (!input.date || !/^\d{4}-\d{2}-\d{2}$/.test(input.date)) {
+  if (!input.date || !/^\d{4}-\d{2}-\d{2}$/.test(input.date) || new Date(input.date + 'T00:00:00Z').toISOString().slice(0, 10) !== input.date) {
     throw new Error('Ngày hẹn không hợp lệ.');
   }
   if (!input.assigneeId) {
@@ -316,6 +354,23 @@ function validateAppointmentInput(input) {
   return { startMin, endMin, price };
 }
 
+// Scoped keys prevent an old group's lock blocking the same user in a new group.
+function lockKey(groupId, uid, date) { return groupId + '_' + uid + '_' + date; }
+async function legacySlots(uid, date, groupId) {
+  try {
+    const snap = await getDoc(doc(db, 'dayLocks', uid + '_' + date));
+    return snap.exists() && snap.data().groupId === groupId ? snap.data().slots || {} : {};
+  } catch (error) {
+    if (error.code === 'permission-denied') return {};
+    throw error;
+  }
+}
+function lockPayload(groupId, assigneeId, date, slots, appointmentId) {
+  const sortedIds = Object.keys(slots).sort((a, b) => slots[a].startMin - slots[b].startMin);
+  if (sortedIds.length > 16 && appointmentId in slots) throw new Error('Mỗi người được tối đa 16 lịch trong một ngày.');
+  return { groupId, assigneeId, date, slots, sortedIds, appointmentId, updatedAt: serverTimestamp() };
+}
+
 /**
  * Đặt lịch mới với Firestore Transaction để chống trùng giờ cho cùng người phụ trách.
  */
@@ -326,11 +381,12 @@ export async function createAppointment(input, currentUser) {
   }
 
   const apptRef = doc(collection(db, 'appointments'));
-  const lockRef = doc(db, 'dayLocks', `${input.assigneeId}_${input.date}`);
+  const lockRef = doc(db, 'dayLocks', lockKey(currentUser.groupId, input.assigneeId, input.date));
+  const legacy = await legacySlots(input.assigneeId, input.date, currentUser.groupId);
 
   await runTransaction(db, async (tx) => {
     const lockSnap = await tx.get(lockRef);
-    const existingSlots = lockSnap.exists() ? { ...(lockSnap.data().slots || {}) } : {};
+    const existingSlots = lockSnap.exists() ? { ...(lockSnap.data().slots || {}) } : { ...legacy };
 
     for (const [slotId, slot] of Object.entries(existingSlots)) {
       if (isTimeOverlap(startMin, endMin, slot.startMin, slot.endMin)) {
@@ -344,13 +400,7 @@ export async function createAppointment(input, currentUser) {
 
     existingSlots[apptRef.id] = { startMin, endMin };
 
-    tx.set(lockRef, {
-      groupId: currentUser.groupId,
-      assigneeId: input.assigneeId,
-      date: input.date,
-      slots: existingSlots,
-      updatedAt: serverTimestamp()
-    });
+    tx.set(lockRef, lockPayload(currentUser.groupId, input.assigneeId, input.date, existingSlots, apptRef.id));
 
     tx.set(apptRef, {
       groupId: currentUser.groupId,
@@ -381,6 +431,11 @@ export async function createAppointment(input, currentUser) {
 export async function updateAppointment(apptId, input, currentUser) {
   const { startMin, endMin, price } = validateAppointmentInput(input);
   const apptRef = doc(db, 'appointments', apptId);
+  const before = await getDoc(apptRef);
+  if (!before.exists() || before.data().groupId !== currentUser.groupId) throw new Error('Lịch không thuộc nhóm hiện tại.');
+  const previous = before.data();
+  const oldLegacy = await legacySlots(previous.assigneeId, previous.date, currentUser.groupId);
+  const newLegacy = await legacySlots(input.assigneeId, input.date, currentUser.groupId);
 
   await runTransaction(db, async (tx) => {
     const apptSnap = await tx.get(apptRef);
@@ -388,6 +443,7 @@ export async function updateAppointment(apptId, input, currentUser) {
       throw new Error('Lịch hẹn không tồn tại.');
     }
     const existing = apptSnap.data();
+    if (existing.assigneeId !== previous.assigneeId || existing.date !== previous.date) throw new Error('Lịch vừa được thay đổi. Vui lòng mở lại.');
     if (existing.status !== 'active') {
       throw new Error('Không thể sửa lịch đã huỷ.');
     }
@@ -398,8 +454,8 @@ export async function updateAppointment(apptId, input, currentUser) {
       throw new Error('Thành viên không thể chuyển lịch sang người khác.');
     }
 
-    const oldLockId = `${existing.assigneeId}_${existing.date}`;
-    const newLockId = `${input.assigneeId}_${input.date}`;
+    const oldLockId = lockKey(currentUser.groupId, existing.assigneeId, existing.date);
+    const newLockId = lockKey(currentUser.groupId, input.assigneeId, input.date);
     const oldLockRef = doc(db, 'dayLocks', oldLockId);
     const newLockRef = doc(db, 'dayLocks', newLockId);
 
@@ -407,7 +463,7 @@ export async function updateAppointment(apptId, input, currentUser) {
     const oldLockSnap = await tx.get(oldLockRef);
     const newLockSnap = oldLockId === newLockId ? oldLockSnap : await tx.get(newLockRef);
 
-    const newSlots = newLockSnap.exists() ? { ...(newLockSnap.data().slots || {}) } : {};
+    const newSlots = newLockSnap.exists() ? { ...(newLockSnap.data().slots || {}) } : { ...newLegacy };
 
     for (const [slotId, slot] of Object.entries(newSlots)) {
       if (slotId === apptId) continue;
@@ -418,26 +474,14 @@ export async function updateAppointment(apptId, input, currentUser) {
       }
     }
 
-    if (oldLockId !== newLockId && oldLockSnap.exists()) {
-      const oldSlots = { ...(oldLockSnap.data().slots || {}) };
+    if (oldLockId !== newLockId) {
+      const oldSlots = oldLockSnap.exists() ? { ...(oldLockSnap.data().slots || {}) } : { ...oldLegacy };
       delete oldSlots[apptId];
-      tx.set(oldLockRef, {
-        groupId: currentUser.groupId,
-        assigneeId: existing.assigneeId,
-        date: existing.date,
-        slots: oldSlots,
-        updatedAt: serverTimestamp()
-      });
+      tx.set(oldLockRef, lockPayload(currentUser.groupId, existing.assigneeId, existing.date, oldSlots, apptId));
     }
 
     newSlots[apptId] = { startMin, endMin };
-    tx.set(newLockRef, {
-      groupId: currentUser.groupId,
-      assigneeId: input.assigneeId,
-      date: input.date,
-      slots: newSlots,
-      updatedAt: serverTimestamp()
-    });
+    tx.set(newLockRef, lockPayload(currentUser.groupId, input.assigneeId, input.date, newSlots, apptId));
 
     tx.update(apptRef, {
       assigneeId: input.assigneeId,
@@ -462,6 +506,10 @@ export async function updateAppointment(apptId, input, currentUser) {
  */
 export async function cancelAppointment(apptId, reason, currentUser) {
   const apptRef = doc(db, 'appointments', apptId);
+  const before = await getDoc(apptRef);
+  if (!before.exists() || before.data().groupId !== currentUser.groupId) throw new Error('Lịch không thuộc nhóm hiện tại.');
+  const previous = before.data();
+  const legacy = await legacySlots(previous.assigneeId, previous.date, currentUser.groupId);
 
   await runTransaction(db, async (tx) => {
     const apptSnap = await tx.get(apptRef);
@@ -469,6 +517,7 @@ export async function cancelAppointment(apptId, reason, currentUser) {
       throw new Error('Lịch hẹn không tồn tại.');
     }
     const existing = apptSnap.data();
+    if (existing.assigneeId !== previous.assigneeId || existing.date !== previous.date) throw new Error('Lịch vừa được thay đổi. Vui lòng mở lại.');
     if (existing.status === 'cancelled') {
       throw new Error('Lịch này đã được huỷ trước đó.');
     }
@@ -476,20 +525,12 @@ export async function cancelAppointment(apptId, reason, currentUser) {
       throw new Error('Bạn không có quyền huỷ lịch của người khác.');
     }
 
-    const lockRef = doc(db, 'dayLocks', `${existing.assigneeId}_${existing.date}`);
+    const lockRef = doc(db, 'dayLocks', lockKey(currentUser.groupId, existing.assigneeId, existing.date));
     const lockSnap = await tx.get(lockRef);
 
-    if (lockSnap.exists()) {
-      const slots = { ...(lockSnap.data().slots || {}) };
-      delete slots[apptId];
-      tx.set(lockRef, {
-        groupId: currentUser.groupId,
-        assigneeId: existing.assigneeId,
-        date: existing.date,
-        slots,
-        updatedAt: serverTimestamp()
-      });
-    }
+    const slots = lockSnap.exists() ? { ...(lockSnap.data().slots || {}) } : { ...legacy };
+    delete slots[apptId];
+    tx.set(lockRef, lockPayload(currentUser.groupId, existing.assigneeId, existing.date, slots, apptId));
 
     tx.update(apptRef, {
       status: 'cancelled',
@@ -524,6 +565,7 @@ export async function createTeamMember({ name, email, password, role, color, gro
     avatarUrl: '',
     groupId,
     groupName: groupName || '',
+    groupJoinedAt: serverTimestamp(),
     active: true,
     createdAt: serverTimestamp()
   });
@@ -542,6 +584,7 @@ export async function leaveGroup(uid) {
   await updateDoc(doc(db, 'users', uid), {
     groupId: '',
     groupName: '',
+    groupJoinedAt: null,
     role: 'member',
     updatedAt: serverTimestamp()
   });
@@ -551,34 +594,24 @@ export async function removeMemberFromGroup(uid) {
   await updateDoc(doc(db, 'users', uid), {
     groupId: '',
     groupName: '',
+    groupJoinedAt: null,
     role: 'member',
     updatedAt: serverTimestamp()
   });
 }
 
-export async function disbandGroup(groupId, users = []) {
+export async function disbandGroup(groupId) {
   const leaderUid = auth.currentUser?.uid;
-  for (const u of users) {
-    if (u && u.uid && u.uid !== leaderUid) {
-      await updateDoc(doc(db, 'users', u.uid), {
-        groupId: '',
-        groupName: '',
-        role: 'member',
-        updatedAt: serverTimestamp()
-      });
-    }
+  if (!leaderUid || !groupId) throw new Error('Phiên đăng nhập không hợp lệ.');
+  const members = await getDocs(query(collection(db, 'users'), where('groupId', '==', groupId)));
+  if (members.size > 498) throw new Error('Nhóm quá lớn để giải tán trong một lần. Vui lòng liên hệ quản trị.');
+  const batch = writeBatch(db);
+  for (const member of members.docs) {
+    batch.update(member.ref, { groupId: '', groupName: '', groupJoinedAt: null, role: 'member', updatedAt: serverTimestamp() });
   }
-  if (groupId) {
-    await deleteDoc(doc(db, 'groups', groupId));
-  }
-  if (leaderUid) {
-    await updateDoc(doc(db, 'users', leaderUid), {
-      groupId: '',
-      groupName: '',
-      role: 'member',
-      updatedAt: serverTimestamp()
-    });
-  }
+  // Keep the invite code reserved so a new group cannot inherit old appointments.
+  batch.update(doc(db, 'groups', groupId), { active: false });
+  await batch.commit();
 }
 
 export async function updateOwnProfile(uid, { name, color, avatarUrl, newPassword }) {

@@ -5,9 +5,12 @@ import {
   createTeamMember,
   findNextActiveAppointmentDate,
   initFirebase,
+  getCurrentIdToken,
   loginWithEmail,
   logoutUser,
   registerWithEmail,
+  resetPasswordWithEmail,
+  getPasswordResetWaitSeconds,
   subscribeAppointmentsRange,
   subscribeAuth,
   subscribeUsers,
@@ -26,40 +29,68 @@ import { clearHolidayDecorations, initHolidayDecorations, syncHolidayForDates } 
 import { isPushConfigured, PUSH_CONFIG } from './push-config.js';
 import { addDays, getCurrentYearMonthVN, getGridDateRange, getTodayVN, getWeekDays } from './timezone.js';
 
-let oneSignalInitialized = false;
-
-async function initOneSignalForUser(user) {
-  if (!user || !user.groupId || !isPushConfigured()) return;
-  try {
-    if (!window.OneSignalDeferred) {
+let oneSignalReady = null;
+let pushQueue = Promise.resolve();
+let pushIdentity = '';
+let activeRangeVersion = 0;
+function withOneSignal(action) {
+  if (!isPushConfigured()) return Promise.resolve();
+  if (!oneSignalReady) {
+    oneSignalReady = new Promise((resolve, reject) => {
       window.OneSignalDeferred = window.OneSignalDeferred || [];
+      window.OneSignalDeferred.push(async (OneSignal) => {
+        try {
+          await OneSignal.init({
+            appId: PUSH_CONFIG.oneSignalAppId,
+            serviceWorkerPath: new URL('push/OneSignalSDKWorker.js', document.baseURI).pathname,
+            serviceWorkerParam: { scope: new URL('push/', document.baseURI).pathname }
+          });
+          resolve(OneSignal);
+        } catch (error) { reject(error); }
+      });
       const script = document.createElement('script');
       script.src = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
       script.defer = true;
+      script.onerror = () => reject(new Error('Không tải được dịch vụ thông báo.'));
       document.head.appendChild(script);
-    }
-    window.OneSignalDeferred.push(async (OneSignal) => {
-      if (!oneSignalInitialized) {
-        oneSignalInitialized = true;
-        await OneSignal.init({ appId: PUSH_CONFIG.oneSignalAppId });
-      }
-      if (user.uid) {
-        await OneSignal.login(user.uid);
-      }
-      await OneSignal.User.addTag('groupId', user.groupId);
     });
-  } catch (err) {
-    console.warn('OneSignal init failed:', err);
   }
+  const task = pushQueue.then(() => oneSignalReady).then(action);
+  pushQueue = task.catch(error => console.warn('Thông báo đẩy:', error));
+  return pushQueue;
 }
-
-function notifyGroupViaWorker({ groupId, title, message }) {
-  if (!groupId || !isPushConfigured()) return;
-  fetch(`${PUSH_CONFIG.workerUrl.replace(/\/$/, '')}/notify-new`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ groupId, title, message })
-  }).catch(() => {});
+function initOneSignalForUser(user) {
+  const identity = user?.groupId ? user.uid + ':' + user.groupId : '';
+  if (identity === pushIdentity) return;
+  pushIdentity = identity;
+  if (!identity && !oneSignalReady) return;
+  return withOneSignal(async (OneSignal) => {
+    await OneSignal.User.PushSubscription.optOut();
+    await OneSignal.User.removeTag('groupId');
+    await OneSignal.logout();
+    if (identity) {
+      await OneSignal.login(user.uid);
+      await OneSignal.User.addTag('groupId', user.groupId);
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && localStorage.getItem('makeup_push_muted') !== '1') {
+        await OneSignal.User.PushSubscription.optIn();
+      }
+    }
+  });
+}
+async function notifyGroupViaWorker(event, data) {
+  if (!isPushConfigured()) return;
+  const savedMessage = event === 'joined' ? 'Đã vào nhóm' : event === 'cancelled' ? 'Đã hủy lịch' : 'Lịch đã lưu';
+  try {
+    const token = await getCurrentIdToken();
+    const response = await fetch(PUSH_CONFIG.workerUrl.replace(/\/$/, '') + '/notify-' + event, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify(data)
+    });
+    if (!response.ok) throw new Error('Gửi thông báo thất bại');
+  } catch (error) {
+    console.warn(error);
+    showToast(savedMessage + ', nhưng chưa gửi được thông báo đẩy.', 'error');
+  }
 }
 import {
   closeModal,
@@ -109,12 +140,14 @@ function registerServiceWorker() {
 }
 
 function showScreen(screen) {
+  document.getElementById('splash-view').classList.toggle('hidden', screen !== 'splash');
   document.getElementById('loading-view').classList.toggle('hidden', screen !== 'loading');
   document.getElementById('login-view').classList.toggle('hidden', screen !== 'login');
   document.getElementById('app-view').classList.toggle('hidden', screen !== 'app');
 }
 
 function clearSubscriptions() {
+  activeRangeVersion++;
   if (state.unsubUsers) {
     state.unsubUsers();
     state.unsubUsers = null;
@@ -231,7 +264,7 @@ function refreshAllViews() {
 
   if (state.currentUser.groupId) {
     const query = document.getElementById('team-search-input')?.value || '';
-    renderTeamMembersList(state.users, state.currentUser, handleUpdateMember, query);
+    renderTeamMembersList(state.users, state.currentUser, handleUpdateMember, query, handleRemoveMemberFromList);
   }
 }
 
@@ -244,6 +277,8 @@ function hideWeekHint() {
 async function updateWeekEmptyHint() {
   const banner = document.getElementById('week-hint-banner');
   const nextBtn = document.getElementById('btn-next-period');
+  const hintGroup = state.currentUser?.groupId;
+  const hintDate = state.selectedDate;
   const weekDays = getWeekDays(state.selectedDate);
   const weekStart = weekDays[0].dateStr;
   const weekEnd = weekDays[6].dateStr;
@@ -267,6 +302,7 @@ async function updateWeekEmptyHint() {
     }
   }
 
+  if (state.currentUser?.groupId !== hintGroup || state.selectedDate !== hintDate || state.viewMode !== 'week') return;
   if (!nextDate) {
     hideWeekHint();
     return;
@@ -280,7 +316,7 @@ async function updateWeekEmptyHint() {
 }
 
 async function sendAppNotification(title, body, tag) {
-  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted' || localStorage.getItem('makeup_push_muted') === '1') return;
   try {
     if ('serviceWorker' in navigator) {
       const reg = await navigator.serviceWorker.ready;
@@ -299,7 +335,9 @@ async function sendAppNotification(title, body, tag) {
 }
 
 function checkUpcomingNotifications(appointments) {
-  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  // Khi dùng push, cron gửi nhắc lịch để tránh trùng với thông báo cục bộ.
+  if (isPushConfigured() && PUSH_CONFIG.scheduledRemindersEnabled) return;
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted' || localStorage.getItem('makeup_push_muted') === '1') return;
   const today = getTodayVN();
   const limitDate = addDays(today, 2);
   let notified = {};
@@ -334,7 +372,9 @@ function checkUpcomingNotifications(appointments) {
   }
 }
 
-function subscribeActiveRange() {
+function subscribeActiveRange(onReady = () => {}) {
+  const rangeVersion = ++activeRangeVersion;
+  let firstSnapshot = true;
   if (state.unsubAppointments) {
     state.unsubAppointments();
   }
@@ -344,12 +384,17 @@ function subscribeActiveRange() {
       : getGridDateRange(state.viewYear, state.viewMonth);
 
   if (!state.currentUser?.groupId) return;
+  const subscribedGroup = state.currentUser.groupId;
+  const subscribedUid = state.currentUser.uid;
   state.unsubAppointments = subscribeAppointmentsRange(
     state.currentUser.groupId,
     range.startDate,
     range.endDate,
     (list) => {
-      if (state.knownApptIds === null) {
+      if (state.currentUser?.groupId !== subscribedGroup || state.currentUser?.uid !== subscribedUid) return;
+      if (rangeVersion !== activeRangeVersion) return;
+      if (firstSnapshot || state.knownApptIds === null) {
+        firstSnapshot = false;
         state.knownApptIds = new Set(list.map((a) => a.id));
       } else {
         for (const a of list) {
@@ -357,7 +402,7 @@ function subscribeActiveRange() {
             state.knownApptIds.add(a.id);
             if (a.status === 'active') {
               const ownerName = state.usersMap.get(a.assigneeId)?.name || 'Thành viên';
-              sendAppNotification(
+              if (!isPushConfigured()) sendAppNotification(
                 'Có lịch đặt mới',
                 `${a.date.split('-').reverse().join('/')} (${a.startTime}–${a.endTime}) · ${a.customerName} · ${ownerName}`,
                 `new_${a.id}`
@@ -369,9 +414,11 @@ function subscribeActiveRange() {
       state.appointments = list;
       checkUpcomingNotifications(list);
       refreshAllViews();
+      onReady();
     },
     (err) => {
       showToast(`Lỗi đồng bộ lịch: ${err.message}`, 'error');
+      onReady();
     }
   );
 }
@@ -383,9 +430,18 @@ function subscribeMonthAppointments() {
 function startRealtimeData() {
   clearSubscriptions();
   if (!state.currentUser?.groupId) return;
+  let usersReady;
+  let appointmentsReady;
+  const ready = Promise.all([
+    new Promise((resolve) => { usersReady = resolve; }),
+    new Promise((resolve) => { appointmentsReady = resolve; }),
+  ]);
+  const subscribedGroup = state.currentUser.groupId;
+  const subscribedUid = state.currentUser.uid;
   state.unsubUsers = subscribeUsers(
     state.currentUser.groupId,
     (users) => {
+      if (state.currentUser?.groupId !== subscribedGroup || state.currentUser?.uid !== subscribedUid) return;
       state.users = users;
       state.usersMap = new Map(users.map((u) => [u.uid, u]));
       // Cập nhật thông tin currentUser nếu trưởng nhóm vừa đổi màu/vai trò
@@ -401,12 +457,15 @@ function startRealtimeData() {
         };
       }
       refreshAllViews();
+      usersReady();
     },
     (err) => {
       showToast(`Lỗi tải danh sách nhóm: ${err.message}`, 'error');
+      usersReady();
     }
   );
-  subscribeMonthAppointments();
+  subscribeActiveRange(appointmentsReady);
+  return ready;
 }
 
 function openNewAppointmentModal(presetDate = null, presetHour = null) {
@@ -477,6 +536,7 @@ async function handleUpdateMember(uid, updates) {
   }
 }
 
+let handleRemoveMemberFromList = null;
 function bindEvents() {
   // Đóng modal khi bấm nút X hoặc bấm ra ngoài
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
@@ -512,11 +572,7 @@ function bindEvents() {
     const muted = localStorage.getItem(PUSH_MUTED_KEY) === '1';
     if (Notification.permission === 'granted' && !muted) {
       localStorage.setItem(PUSH_MUTED_KEY, '1');
-      if (window.OneSignalDeferred) {
-        window.OneSignalDeferred.push((OneSignal) => {
-          OneSignal.User?.PushSubscription?.optOut?.();
-        });
-      }
+      await withOneSignal(OneSignal => OneSignal.User.PushSubscription.optOut());
       syncNotifyBtn();
       showToast('Đã tắt thông báo đẩy.', 'info');
       return;
@@ -528,11 +584,7 @@ function bindEvents() {
     }
     if (perm === 'granted') {
       localStorage.removeItem(PUSH_MUTED_KEY);
-      if (window.OneSignalDeferred) {
-        window.OneSignalDeferred.push(async (OneSignal) => {
-          await OneSignal.User?.PushSubscription?.optIn?.();
-        });
-      }
+      await withOneSignal(OneSignal => OneSignal.User.PushSubscription.optIn());
       syncNotifyBtn();
       showToast('Đã bật thông báo lịch mới & lịch sắp tới!', 'success');
       checkUpcomingNotifications(state.appointments);
@@ -618,6 +670,7 @@ function bindEvents() {
     const label = themeBtn.querySelector('span:not(.material-symbols-outlined)');
     if (icon) icon.textContent = theme === 'dark' ? 'light_mode' : 'dark_mode';
     if (label) label.textContent = theme === 'dark' ? 'Sáng' : 'Tối';
+    themeBtn.setAttribute('aria-label', theme === 'dark' ? 'Chuyển sang chế độ sáng' : 'Chuyển sang chế độ tối');
   };
 
   let initialTheme = 'light';
@@ -660,10 +713,12 @@ function bindEvents() {
     if (raw) {
       const saved = JSON.parse(raw);
       if (saved.email) document.getElementById('login-email').value = saved.email;
-      if (saved.password) document.getElementById('login-password').value = saved.password;
+      // Xóa mật khẩu từng lưu bởi phiên bản cũ.
+      localStorage.setItem(SAVED_LOGIN_KEY, JSON.stringify({ email: saved.email || '' }));
       document.getElementById('login-remember').checked = true;
     }
   } catch (_) {
+    try { localStorage.removeItem(SAVED_LOGIN_KEY); } catch (_) {}
     // Bỏ qua nếu localStorage bị lỗi
   }
 
@@ -671,15 +726,88 @@ function bindEvents() {
   const switchAuthTab = (tab) => {
     const isLogin = tab === 'login';
     document.getElementById('btn-auth-tab-login').classList.toggle('active', isLogin);
-    document.getElementById('btn-auth-tab-register').classList.toggle('active', !isLogin);
+    document.getElementById('btn-auth-tab-register').classList.toggle('active', tab === 'register');
     document.getElementById('login-form').classList.toggle('hidden', !isLogin);
-    document.getElementById('register-form').classList.toggle('hidden', isLogin);
+    document.getElementById('register-form').classList.toggle('hidden', tab !== 'register');
+    document.getElementById('reset-password-form').classList.toggle('hidden', tab !== 'reset');
     document.getElementById('login-error').classList.add('hidden');
     document.getElementById('register-error').classList.add('hidden');
   };
 
   document.getElementById('btn-auth-tab-login').addEventListener('click', () => switchAuthTab('login'));
   document.getElementById('btn-auth-tab-register').addEventListener('click', () => switchAuthTab('register'));
+
+  let resetSending = false;
+  let resetCountdownTimer;
+  const updateResetButton = () => {
+    clearTimeout(resetCountdownTimer);
+    const wait = getPasswordResetWaitSeconds();
+    for (const id of ['reset-password-submit', 'profile-forgot-password']) {
+      const btn = document.getElementById(id);
+      btn.disabled = resetSending || wait > 0;
+      btn.textContent = resetSending ? 'Đang gửi...'
+        : wait > 0 ? `Gửi lại sau ${wait} giây`
+        : id === 'profile-forgot-password' ? 'Quên mật khẩu?' : 'Gửi email đặt lại mật khẩu';
+    }
+    if (wait > 0) resetCountdownTimer = setTimeout(updateResetButton, 1000);
+  };
+  updateResetButton();
+  window.addEventListener('storage', (event) => {
+    if (event.key === 'makeup_password_reset_next_allowed' || event.key === null) updateResetButton();
+  });
+
+  document.getElementById('btn-forgot-password').addEventListener('click', () => {
+    document.getElementById('reset-email').value = document.getElementById('login-email').value.trim();
+    document.getElementById('reset-password-error').classList.add('hidden');
+    document.getElementById('reset-password-success').classList.add('hidden');
+    switchAuthTab('reset');
+    updateResetButton();
+    document.getElementById('reset-email').focus();
+  });
+  document.getElementById('btn-back-to-login').addEventListener('click', () => switchAuthTab('login'));
+
+  const sendResetEmail = async (email, error, success) => {
+    if (resetSending || getPasswordResetWaitSeconds() > 0) {
+      updateResetButton();
+      return;
+    }
+    error.classList.add('hidden');
+    success.classList.add('hidden');
+    resetSending = true;
+    updateResetButton();
+    try {
+      try {
+        await resetPasswordWithEmail(email);
+      } catch (err) {
+        if (err.code !== 'auth/user-not-found') throw err;
+      }
+      success.textContent = 'Nếu email đã đăng ký, bạn sẽ nhận được liên kết đặt lại mật khẩu. Hãy kiểm tra hộp thư đến và thư rác.';
+      success.classList.remove('hidden');
+    } catch (err) {
+      const messages = {
+        'auth/reset-cooldown': 'Vui lòng chờ hết thời gian đếm ngược trước khi gửi lại.',
+        'auth/invalid-email': 'Địa chỉ email không hợp lệ.',
+        'auth/too-many-requests': 'Bạn đã gửi quá nhiều yêu cầu. Vui lòng thử lại sau.',
+        'auth/network-request-failed': 'Không thể kết nối. Vui lòng kiểm tra mạng và thử lại.',
+      };
+      error.textContent = messages[err.code] || 'Không thể gửi email đặt lại mật khẩu. Vui lòng thử lại sau.';
+      error.classList.remove('hidden');
+    } finally {
+      resetSending = false;
+      updateResetButton();
+    }
+  };
+
+  document.getElementById('reset-password-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await sendResetEmail(document.getElementById('reset-email').value,
+      document.getElementById('reset-password-error'), document.getElementById('reset-password-success'));
+  });
+  document.getElementById('profile-forgot-password').addEventListener('click', async () => {
+    if (!state.currentUser?.email) return;
+    await sendResetEmail(state.currentUser.email,
+      document.getElementById('profile-reset-error'), document.getElementById('profile-reset-success'));
+  });
 
   // Đăng ký tài khoản mới (mỗi email 1 tài khoản)
   document.getElementById('register-form').addEventListener('submit', async (e) => {
@@ -745,7 +873,7 @@ function bindEvents() {
       await loginWithEmail(email, password);
       try {
         if (remember) {
-          localStorage.setItem(SAVED_LOGIN_KEY, JSON.stringify({ email, password }));
+          localStorage.setItem(SAVED_LOGIN_KEY, JSON.stringify({ email }));
         } else {
           localStorage.removeItem(SAVED_LOGIN_KEY);
         }
@@ -1085,13 +1213,9 @@ function bindEvents() {
         await updateAppointment(apptId, payload, state.currentUser);
         showToast('Đã cập nhật lịch hẹn', 'success');
       } else {
-        await createAppointment(payload, state.currentUser);
+        const appointmentId = await createAppointment(payload, state.currentUser);
         showToast('Đã đặt lịch thành công', 'success');
-        notifyGroupViaWorker({
-          groupId: state.currentUser.groupId,
-          title: 'Thông báo • Lịch Nhóm',
-          message: `Lịch mới: ${payload.customerName} • ${payload.date} (${payload.startTime})`
-        });
+        void notifyGroupViaWorker('new', { appointmentId });
       }
       document.getElementById('appt-id').value = '';
       document.getElementById('appointment-form').reset();
@@ -1127,6 +1251,7 @@ function bindEvents() {
 
     try {
       await cancelAppointment(apptId, reason, state.currentUser);
+      void notifyGroupViaWorker('cancelled', { appointmentId: apptId });
       closeModal('cancel-modal');
       showToast('Đã huỷ lịch hẹn (dữ liệu vẫn được lưu)', 'success');
     } catch (err) {
@@ -1224,6 +1349,9 @@ function bindEvents() {
     document.getElementById('profile-color').value = state.currentUser.color || '#be185d';
     document.getElementById('profile-new-password').value = '';
     document.getElementById('profile-form-error').classList.add('hidden');
+    document.getElementById('profile-reset-error').classList.add('hidden');
+    document.getElementById('profile-reset-success').classList.add('hidden');
+    updateResetButton();
     updateProfilePreview();
     openModal('profile-modal');
   });
@@ -1244,18 +1372,6 @@ function bindEvents() {
         avatarUrl: pendingAvatarUrl,
         newPassword
       });
-
-      // Nếu đang bật "Nhớ mật khẩu" thì cập nhật luôn mật khẩu mới
-      if (newPassword) {
-        try {
-          const raw = localStorage.getItem(SAVED_LOGIN_KEY);
-          if (raw) {
-            const saved = JSON.parse(raw);
-            saved.password = newPassword;
-            localStorage.setItem(SAVED_LOGIN_KEY, JSON.stringify(saved));
-          }
-        } catch (_) {}
-      }
 
       closeModal('profile-modal');
       showToast('Đã cập nhật hồ sơ cá nhân', 'success');
@@ -1284,7 +1400,7 @@ function bindEvents() {
   document.getElementById('btn-team-tab-list').addEventListener('click', () => switchTeamTab('list'));
   document.getElementById('btn-team-tab-create').addEventListener('click', () => switchTeamTab('create'));
   document.getElementById('team-search-input').addEventListener('input', (e) => {
-    renderTeamMembersList(state.users, state.currentUser, handleUpdateMember, e.target.value);
+    renderTeamMembersList(state.users, state.currentUser, handleUpdateMember, e.target.value, handleRemoveMemberFromList);
   });
 
   document.getElementById('btn-team-manage').addEventListener('click', () => {
@@ -1346,6 +1462,7 @@ function bindEvents() {
     }
   }
 
+  handleRemoveMemberFromList = handleRemoveMember;
   document.getElementById('btn-leave-group')?.addEventListener('click', async () => {
     const user = state.currentUser;
     if (!user?.uid || !user?.groupId) return;
@@ -1355,10 +1472,7 @@ function bindEvents() {
       await leaveGroup(user.uid);
       closeModal('team-modal');
       clearSubscriptions();
-      state.currentUser = { ...user, groupId: '', groupName: '', role: 'member' };
-      state.users = [];
-      state.appointments = [];
-      refreshAllViews();
+      initOneSignalForUser(null);
       showToast('Đã rời nhóm.', 'success');
     } catch (err) {
       showToast(err.message || 'Không thể rời nhóm.', 'error');
@@ -1374,10 +1488,7 @@ function bindEvents() {
       await disbandGroup(user.groupId, state.users);
       closeModal('team-modal');
       clearSubscriptions();
-      state.currentUser = { ...user, groupId: '', groupName: '', role: 'member' };
-      state.users = [];
-      state.appointments = [];
-      refreshAllViews();
+      initOneSignalForUser(null);
       showToast('Đã giải tán nhóm.', 'success');
     } catch (err) {
       showToast(err.message || 'Không thể giải tán nhóm.', 'error');
@@ -1436,16 +1547,8 @@ function bindEvents() {
         groupName: document.getElementById('setup-group-name').value,
         inviteCode: document.getElementById('setup-invite-code').value
       });
-      state.currentUser = {
-        ...state.currentUser,
-        groupId: info.groupId,
-        groupName: info.groupName,
-        role: info.role
-      };
       closeModal('group-setup-modal');
-      startRealtimeData();
-      initOneSignalForUser(state.currentUser);
-      refreshAllViews();
+      if (setupGroupMode === 'join') void notifyGroupViaWorker('joined', {});
       showToast(`Đã vào nhóm ${info.groupName}!`, 'success');
     } catch (err) {
       errEl.textContent = err.message || 'Không thể thiết lập nhóm.';
@@ -1465,7 +1568,7 @@ function bindEvents() {
     btn.textContent = 'Đang tạo...';
 
     try {
-      await createTeamMember({
+      const memberId = await createTeamMember({
         name: document.getElementById('new-member-name').value,
         email: document.getElementById('new-member-email').value,
         password: document.getElementById('new-member-password').value,
@@ -1474,6 +1577,7 @@ function bindEvents() {
         groupId: state.currentUser.groupId,
         groupName: state.currentUser.groupName
       });
+      void notifyGroupViaWorker('joined', { memberId });
       document.getElementById('create-member-form').reset();
       switchTeamTab('list');
       showToast('Đã tạo tài khoản thành viên mới', 'success');
@@ -1490,15 +1594,25 @@ function bindEvents() {
 function bootstrap() {
   registerServiceWorker();
   bindEvents();
+  showScreen('splash');
+  const splashDurationMs = 3000;
+  const splashReady = new Promise((resolve) => setTimeout(resolve, splashDurationMs));
+  const showLoginAfterSplash = () => splashReady.then(() => showScreen('login'));
+  let authVersion = 0;
+  let groupReady = Promise.resolve();
+  let authResolved = false;
+  const splashTimer = setTimeout(() => {
+    if (!authResolved) showScreen('login');
+  }, splashDurationMs);
 
   const ok = initFirebase();
   if (!ok) {
     document.getElementById('config-banner').classList.remove('hidden');
-    showScreen('login');
+    clearTimeout(splashTimer);
+    showLoginAfterSplash();
     return;
   }
 
-  let authResolved = false;
   const authTimeout = setTimeout(() => {
     if (!authResolved) {
       showScreen('login');
@@ -1507,11 +1621,22 @@ function bootstrap() {
   }, 8000);
 
   subscribeAuth(async (user) => {
+    const version = ++authVersion;
     authResolved = true;
+    clearTimeout(splashTimer);
     clearTimeout(authTimeout);
+    await splashReady;
+    if (version !== authVersion) return;
     if (!user) {
       clearSubscriptions();
       clearHolidayDecorations();
+      initOneSignalForUser(null);
+      state.users = [];
+      state.usersMap = new Map();
+      state.appointments = [];
+      state.knownApptIds = null;
+      document.querySelectorAll('.modal-backdrop:not([data-locked])').forEach(m => closeModal(m.id));
+      document.getElementById('login-password').value = '';
       state.currentUser = null;
       showScreen('login');
       return;
@@ -1541,22 +1666,38 @@ function bootstrap() {
         code === 'permission-denied'
           ? 'Lỗi quyền Firestore (permission-denied): Hãy publish firestore.rules lên Firebase Console hoặc chạy firebase deploy.'
           : `Không thể tải thông tin tài khoản (${code || user.error.message || 'lỗi kết nối'}).`;
+      clearSubscriptions();
+      initOneSignalForUser(null);
+      state.currentUser = null; state.users = []; state.usersMap = new Map(); state.appointments = [];
       showToast(msg, 'error');
       showScreen('login');
       return;
     }
 
+    const groupChanged = state.currentUser?.uid !== user.uid || state.currentUser?.groupId !== user.groupId;
+    if (groupChanged) {
+      clearSubscriptions();
+      state.users = []; state.usersMap = new Map(); state.appointments = [];
+      state.knownApptIds = null; state.filterUid = 'ALL';
+      document.querySelectorAll('.modal-backdrop:not([data-locked])').forEach(m => closeModal(m.id));
+    }
     state.currentUser = user;
-    showScreen('app');
-    initHolidayDecorations();
+    initOneSignalForUser(user);
     if (user.groupId) {
-      startRealtimeData();
-      initOneSignalForUser(user);
+      if (groupChanged) {
+        showScreen('loading');
+        groupReady = startRealtimeData();
+      }
+      await groupReady;
+      if (version !== authVersion) return;
+      refreshAllViews();
     } else {
       state.users = [];
       state.appointments = [];
       refreshAllViews();
     }
+    showScreen('app');
+    initHolidayDecorations();
   });
 }
 

@@ -61,6 +61,25 @@ html, body {
 }
 
 /* Loading */
+.splash-view {
+  min-height: 100dvh;
+  background: var(--bg);
+  display: grid;
+  place-items: center;
+}
+
+.splash-view img {
+  width: 112px;
+  height: 112px;
+  border-radius: 26px;
+  animation: splash-in 0.55s ease-out both;
+}
+
+@keyframes splash-in {
+  from { opacity: 0; transform: scale(0.88); }
+  to { opacity: 1; transform: scale(1); }
+}
+
 .loading-view {
   min-height: 100dvh;
   background: var(--bg);
@@ -192,6 +211,30 @@ html, body {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+/* Giữ nguyên bố cục khi nhãn Tối/Sáng và biểu tượng thay đổi. */
+#btn-toggle-theme {
+  flex: 0 0 84px;
+  width: 84px;
+  min-width: 84px;
+  padding-inline: 8px;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+#btn-toggle-theme .material-symbols-outlined {
+  flex: 0 0 20px;
+  width: 20px;
+  font-size: 20px;
+  line-height: 1;
+  overflow: hidden;
+}
+
+#btn-toggle-theme span:not(.material-symbols-outlined) {
+  flex: 0 0 32px;
+  width: 32px;
+  text-align: start;
 }
 
 /* Layout */
@@ -1777,7 +1820,9 @@ html, body {
 .profile-sheet {
   max-width: 460px;
   padding: 0;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 .profile-hero {
@@ -1852,6 +1897,12 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.profile-card-section > p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .profile-section-label {
@@ -2026,9 +2077,11 @@ html, body {
   transition: background-color 0.18s ease, color 0.18s ease, transform 0.14s ease, box-shadow 0.18s ease;
 }
 
-.view-switch-btn:hover:not(.active) {
-  background: rgba(190, 24, 93, 0.1);
-  color: var(--primary);
+@media (hover: hover) and (pointer: fine) {
+  .view-switch-btn:hover:not(.active) {
+    background: rgba(190, 24, 93, 0.1);
+    color: var(--primary);
+  }
 }
 
 .view-switch-btn:active {
@@ -2039,8 +2092,10 @@ html, body {
   transition: background-color 0.18s ease, color 0.18s ease, transform 0.14s ease;
 }
 
-.btn-ghost:hover {
-  background: var(--primary-soft);
+@media (hover: hover) and (pointer: fine) {
+  .btn-ghost:hover {
+    background: var(--primary-soft);
+  }
 }
 
 .btn-ghost:focus,
@@ -2050,11 +2105,13 @@ html, body {
   box-shadow: none !important;
 }
 
-.btn-outline:hover:not(:disabled),
-.icon-btn:hover {
-  background: var(--surface-soft);
-  border-color: var(--primary);
-  color: var(--primary);
+@media (hover: hover) and (pointer: fine) {
+  .btn-outline:hover:not(:disabled),
+  .icon-btn:hover {
+    background: var(--surface-soft);
+    border-color: var(--primary);
+    color: var(--primary);
+  }
 }
 
 .wt-day-head {
@@ -2812,16 +2869,34 @@ body.modal-open .week-timetable-wrapper {
   }
 }
 
-/* Tránh dính trạng thái :hover khi chạm tab trên điện thoại */
-@media (hover: none) {
-  .view-switch-btn:hover:not(.active),
-  .btn-ghost:hover,
-  .btn-outline:hover:not(:disabled),
-  .icon-btn:hover,
-  .wt-day-head:hover:not(.today) {
-    background: inherit;
-    color: inherit;
-    border-color: inherit;
+/* Không giữ hiệu ứng chạm trên các nút điều hướng của điện thoại. */
+@media (hover: none), (pointer: coarse) {
+  .header-actions .btn-ghost,
+  .header-actions .btn-ghost:hover,
+  .header-actions .btn-ghost:focus,
+  .header-actions .btn-ghost:active {
+    background: transparent;
+    border-color: transparent;
+    color: var(--primary);
+    outline: none;
+    box-shadow: none;
+  }
+
+  .view-switch-btn {
+    -webkit-appearance: none;
+    appearance: none;
+    touch-action: manipulation;
+  }
+
+  .view-switch-btn:hover:not(.active) {
+    background: transparent;
+    color: var(--text-muted);
+  }
+
+  .view-switch-btn:focus,
+  .view-switch-btn:active {
+    outline: none;
+    box-shadow: none;
   }
 
   .view-switch-btn.active:hover {
