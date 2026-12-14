@@ -27,6 +27,7 @@ const THEME_PREF_KEY = 'makeup_theme';
 const NOTIFIED_UPCOMING_KEY = 'makeup_notified_upcoming';
 import { clearHolidayDecorations, initHolidayDecorations, syncHolidayForDates } from './holidays.js';
 import { isPushConfigured, PUSH_CONFIG } from './push-config.js';
+import { initMobileInputs } from './mobile-inputs.js';
 import { addDays, getCurrentYearMonthVN, getGridDateRange, getTodayVN, getWeekDays } from './timezone.js';
 
 let oneSignalReady = null;
@@ -83,7 +84,7 @@ function initOneSignalForUser(user) {
 }
 async function notifyGroupViaWorker(event, data) {
   if (!isPushConfigured()) return;
-  const savedMessage = event === 'joined' ? 'Đã vào nhóm' : event === 'cancelled' ? 'Đã hủy lịch' : 'Lịch đã lưu';
+  const savedMessage = event === 'joined' ? 'Đã vào nhóm' : event === 'left' ? 'Đã rời nhóm' : event === 'disbanded' ? 'Đã giải tán nhóm' : event === 'cancelled' ? 'Đã hủy lịch' : 'Lịch đã lưu';
   try {
     const token = await getCurrentIdToken();
     const response = await fetch(PUSH_CONFIG.workerUrl.replace(/\/$/, '') + '/notify-' + event, {
@@ -127,11 +128,11 @@ const state = {
   users: [],
   usersMap: new Map(),
   appointments: [],
-  viewMode: 'week', // 'week' | 'month' | 'stats'
+  viewMode: 'week',
   viewYear: initialYM.year,
   viewMonth: initialYM.month,
   selectedDate: initialToday,
-  statsPeriod: 'day', // 'day' | 'month' | 'year'
+  statsPeriod: 'day',
   statsDate: initialToday,
   statsMonth: `${initialYM.year}-${String(initialYM.month).padStart(2, '0')}`,
   statsYear: initialYM.year,
@@ -249,7 +250,7 @@ function refreshAllViews() {
           state.viewMonth = m;
           subscribeActiveRange();
         }
-        // Bấm vào ngày trên lịch tháng -> chuyển sang xem tuần chứa ngày đó
+
         state.viewMode = 'week';
         refreshAllViews();
       }
@@ -347,7 +348,7 @@ async function sendAppNotification(title, body, tag) {
 }
 
 function checkUpcomingNotifications(appointments) {
-  // Khi dùng push, cron gửi nhắc lịch để tránh trùng với thông báo cục bộ.
+
   if (isPushConfigured() && PUSH_CONFIG.scheduledRemindersEnabled) return;
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted' || localStorage.getItem('makeup_push_muted') === '1') return;
   const today = getTodayVN();
@@ -458,7 +459,7 @@ function startRealtimeData() {
       if (state.currentUser?.groupId !== subscribedGroup || state.currentUser?.uid !== subscribedUid) return;
       state.users = users;
       state.usersMap = new Map(users.map((u) => [u.uid, u]));
-      // Cập nhật thông tin currentUser nếu trưởng nhóm vừa đổi màu/vai trò
+
       const me = state.usersMap.get(state.currentUser.uid);
       if (me) {
         state.currentUser = {
@@ -553,7 +554,7 @@ async function handleUpdateMember(uid, updates) {
 
 let handleRemoveMemberFromList = null;
 function bindEvents() {
-  // Đóng modal khi bấm nút X hoặc bấm ra ngoài
+
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
     btn.addEventListener('click', () => closeModal(btn.getAttribute('data-close-modal')));
   });
@@ -564,7 +565,6 @@ function bindEvents() {
     });
   });
 
-  // Bật / Tắt thông báo trên điện thoại / trình duyệt
   const PUSH_MUTED_KEY = 'makeup_push_muted';
   const notifyBtn = document.getElementById('btn-enable-notify');
   const syncNotifyBtn = () => {
@@ -623,7 +623,6 @@ function bindEvents() {
     }
   });
 
-  // Cài app về điện thoại (Android & iOS)
   let deferredInstallPrompt = null;
   const installBtn = document.getElementById('btn-install-app');
   const installPromptBtn = document.getElementById('btn-install-prompt');
@@ -691,7 +690,6 @@ function bindEvents() {
 
   installPromptBtn.addEventListener('click', triggerNativeInstall);
 
-  // Đổi giao diện Sáng / Tối
   const themeBtn = document.getElementById('btn-toggle-theme');
   const applyTheme = (theme) => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -720,7 +718,6 @@ function bindEvents() {
     applyTheme(next);
   });
 
-  // Nút hiện / ẩn mật khẩu
   document.querySelectorAll('[data-toggle-pw]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const input = document.getElementById(btn.getAttribute('data-toggle-pw'));
@@ -736,22 +733,20 @@ function bindEvents() {
     });
   });
 
-  // Điền sẵn tài khoản đã lưu (nếu có)
   try {
     const raw = localStorage.getItem(SAVED_LOGIN_KEY);
     if (raw) {
       const saved = JSON.parse(raw);
       if (saved.email) document.getElementById('login-email').value = saved.email;
-      // Xóa mật khẩu từng lưu bởi phiên bản cũ.
+
       localStorage.setItem(SAVED_LOGIN_KEY, JSON.stringify({ email: saved.email || '' }));
       document.getElementById('login-remember').checked = true;
     }
   } catch (_) {
     try { localStorage.removeItem(SAVED_LOGIN_KEY); } catch (_) {}
-    // Bỏ qua nếu localStorage bị lỗi
+
   }
 
-  // Chuyển tab Đăng nhập / Đăng ký
   const switchAuthTab = (tab) => {
     const isLogin = tab === 'login';
     document.getElementById('btn-auth-tab-login').classList.toggle('active', isLogin);
@@ -838,7 +833,6 @@ function bindEvents() {
       document.getElementById('profile-reset-error'), document.getElementById('profile-reset-success'));
   });
 
-  // Đăng ký tài khoản mới (mỗi email 1 tài khoản)
   document.getElementById('register-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const errEl = document.getElementById('register-error');
@@ -886,7 +880,6 @@ function bindEvents() {
     }
   });
 
-  // Đăng nhập
   document.getElementById('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const errEl = document.getElementById('login-error');
@@ -907,7 +900,7 @@ function bindEvents() {
           localStorage.removeItem(SAVED_LOGIN_KEY);
         }
       } catch (_) {
-        // Bỏ qua lỗi quota localStorage
+
       }
     } catch (err) {
       errEl.textContent = 'Email hoặc mật khẩu chưa đúng, hoặc tài khoản chưa được cấp.';
@@ -918,13 +911,11 @@ function bindEvents() {
     }
   });
 
-  // Đăng xuất
   document.getElementById('btn-logout').addEventListener('click', async () => {
     clearSubscriptions();
     await logoutUser();
   });
 
-  // Vuốt ngang ở mép trái/phải bảng lịch tuần để chuyển sang tuần trước / tuần sau
   const weekWrapper = document.getElementById('week-timetable-view');
   let touchStartX = 0;
   let touchStartY = 0;
@@ -962,7 +953,6 @@ function bindEvents() {
     { passive: true }
   );
 
-  // Điều hướng Tuần / Tháng / Thống kê (hiệu ứng trượt nối tiếp giữa lịch cũ và lịch mới)
   function runConnectedTransition(direction, updateFn) {
     const targetId =
       state.viewMode === 'week'
@@ -1170,7 +1160,6 @@ function bindEvents() {
   document.getElementById('stats-year-input').addEventListener('change', onStatsYearChange);
   document.getElementById('stats-year-input').addEventListener('input', onStatsYearChange);
 
-  // Bấm vào thông báo mũi tên để nhảy tới tuần có lịch sắp tới
   document.getElementById('week-hint-banner').addEventListener('click', () => {
     if (!state.nextHintDate) return;
     runConnectedTransition('next', () => {
@@ -1185,13 +1174,11 @@ function bindEvents() {
     });
   });
 
-  // Hiện/ẩn lịch đã huỷ
   document.getElementById('toggle-show-cancelled').addEventListener('change', (e) => {
     state.showCancelled = e.target.checked;
     refreshAllViews();
   });
 
-  // Tự động thêm dấu phẩy ngăn cách hàng nghìn khi nhập giá tiền (500000 -> 500,000)
   document.getElementById('appt-price').addEventListener('input', (e) => {
     const input = e.target;
     const cleaned = input.value.replace(/[^0-9.]/g, '');
@@ -1204,18 +1191,15 @@ function bindEvents() {
         : formattedInt;
   });
 
-  // Mở modal đặt lịch
   document.getElementById('btn-add-appt').addEventListener('click', () => openNewAppointmentModal());
   document.getElementById('fab-add-appt').addEventListener('click', () => openNewAppointmentModal());
 
-  // Cập nhật thanh ngang giờ hiện tại mỗi 30 giây
   setInterval(() => {
     if (state.currentUser && state.viewMode === 'week') {
       updateCurrentTimeLine();
     }
   }, 30000);
 
-  // Lưu lịch mới / sửa lịch
   document.getElementById('appointment-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const errEl = document.getElementById('appt-form-error');
@@ -1266,7 +1250,6 @@ function bindEvents() {
     }
   });
 
-  // Xác nhận huỷ lịch
   document.getElementById('cancel-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const errEl = document.getElementById('cancel-form-error');
@@ -1292,7 +1275,6 @@ function bindEvents() {
     }
   });
 
-  // Chỉnh sửa hồ sơ cá nhân & Avatar
   let pendingAvatarUrl = '';
 
   function resizeImageToDataUrl(file, size = 128, quality = 0.78) {
@@ -1417,7 +1399,6 @@ function bindEvents() {
     }
   });
 
-  // Quản lý thành viên (Trưởng nhóm)
   function switchTeamTab(tab) {
     const isList = tab === 'list';
     document.getElementById('btn-team-tab-list').classList.toggle('active', isList);
@@ -1498,6 +1479,7 @@ function bindEvents() {
     const ok = await askConfirm('Rời nhóm', `Bạn có chắc muốn rời khỏi nhóm "${user.groupName || user.groupId}"?`, 'Rời nhóm');
     if (!ok) return;
     try {
+      await notifyGroupViaWorker('left', {});
       await leaveGroup(user.uid);
       closeModal('team-modal');
       clearSubscriptions();
@@ -1514,6 +1496,7 @@ function bindEvents() {
     const ok = await askConfirm('Giải tán nhóm', `Bạn có chắc muốn giải tán nhóm "${user.groupName || user.groupId}"? Tất cả thành viên sẽ bị đưa ra khỏi nhóm.`, 'Giải tán');
     if (!ok) return;
     try {
+      await notifyGroupViaWorker('disbanded', {});
       await disbandGroup(user.groupId, state.users);
       closeModal('team-modal');
       clearSubscriptions();
@@ -1535,7 +1518,6 @@ function bindEvents() {
     }
   });
 
-  // Chọn/tạo nhóm cho tài khoản cũ chưa có groupId
   let setupGroupMode = 'create';
   const switchSetupMode = (mode) => {
     setupGroupMode = mode;
@@ -1624,6 +1606,7 @@ function bindEvents() {
 }
 
 function bootstrap() {
+  initMobileInputs();
   registerServiceWorker();
   bindEvents();
   showScreen('splash');
@@ -1733,7 +1716,6 @@ function bootstrap() {
   });
 }
 
-// Chặn phím tắt mở DevTools (F12, Ctrl+Shift+I/J/C/M, Ctrl+U) và chuột phải
 document.addEventListener('contextmenu', (e) => e.preventDefault());
 document.addEventListener('keydown', (e) => {
   const key = (e.key || '').toUpperCase();

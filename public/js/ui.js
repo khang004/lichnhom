@@ -10,7 +10,7 @@ import {
   getWeekDays
 } from './timezone.js';
 
-const PX_PER_HOUR = 60; // 1 phút = 1px để tính toạ độ chuẩn xác
+const PX_PER_HOUR = 60;
 let timelineStartHour = 4;
 let timelineEndHour = 23;
 const clusterIndexMap = new Map();
@@ -50,6 +50,7 @@ export function openModal(modalId) {
 
 export function closeModal(modalId) {
   const el = document.getElementById(modalId);
+  if (el?.contains(document.activeElement)) document.activeElement.blur();
   if (el) el.classList.add('hidden');
   syncBodyScrollLock();
 }
@@ -149,7 +150,6 @@ export function renderCalendar({
   const todayStr = getTodayVN();
   const cells = buildMonthGrid(year, month);
 
-  // Gom lịch active theo ngày
   const activeByDate = new Map();
   for (const appt of appointments) {
     if (appt.status !== 'active') continue;
@@ -236,7 +236,6 @@ export function renderDayDetail({
   const activeList = dayList.filter((a) => a.status === 'active');
   countEl.textContent = `${activeList.length} lịch đang hoạt động`;
 
-  // Đếm theo buổi Sáng / Chiều / Tối
   let sang = 0;
   let chieu = 0;
   let toi = 0;
@@ -253,7 +252,6 @@ export function renderDayDetail({
   if (chieuEl) chieuEl.textContent = String(chieu);
   if (toiEl) toiEl.textContent = String(toi);
 
-  // Mở rộng khung giờ nếu có lịch quá sớm hoặc quá muộn
   let minHour = 4;
   let maxHour = 23;
   for (const a of dayList) {
@@ -285,7 +283,6 @@ export function renderDayDetail({
   canvas.className = 'timeline-canvas';
   canvas.style.height = `${totalHeight}px`;
 
-  // Vẽ nền các buổi Sáng / Chiều / Tối
   const bands = [
     { cls: 'morning', label: 'Buổi sáng', from: Math.max(timelineStartHour, 4), to: Math.min(timelineEndHour, 12) },
     { cls: 'afternoon', label: 'Buổi chiều', from: Math.max(timelineStartHour, 12), to: Math.min(timelineEndHour, 18) },
@@ -304,7 +301,6 @@ export function renderDayDetail({
     canvas.appendChild(band);
   }
 
-  // Vẽ nhãn giờ & vạch kẻ ngang
   for (let h = timelineStartHour; h <= timelineEndHour; h++) {
     const topPx = (h - timelineStartHour) * PX_PER_HOUR;
     if (h < timelineEndHour) {
@@ -326,7 +322,6 @@ export function renderDayDetail({
     canvas.appendChild(line);
   }
 
-  // Bấm vào khoảng trống trên trục giờ -> mở form đặt lịch ngay khung giờ đó
   canvas.addEventListener('click', (e) => {
     if (e.target.closest('.timeline-event')) return;
     if (!onSlotClick) return;
@@ -336,7 +331,6 @@ export function renderDayDetail({
     onSlotClick(clickedHour);
   });
 
-  // Chia cột cho các lịch trùng giờ (nhiều người làm cùng giờ vẫn thấy rõ song song)
   const layoutItems = layoutTimelineEvents(dayList);
   for (const item of layoutItems) {
     const { appt, col, totalCols } = item;
@@ -391,9 +385,6 @@ export function renderDayDetail({
   updateCurrentTimeLine(selectedDate);
 }
 
-/**
- * Gom các lịch giao nhau theo thời gian thành từng cụm (cluster) để chuyển qua lại giữa các thẻ.
- */
 function groupOverlappingClusters(events) {
   const sorted = [...events].sort((a, b) => (a.startMin || 0) - (b.startMin || 0));
   const clusters = [];
@@ -448,7 +439,6 @@ export function renderWeekTimetable({
     .filter((a) => filterUid === 'ALL' || a.assigneeId === filterUid)
     .filter((a) => showCancelled || a.status === 'active');
 
-  // Khung giờ mặc định 06:00 -> 21:00 (tự mở rộng nếu có lịch sớm/muộn hơn)
   let minHour = 6;
   let maxHour = 21;
   for (const a of weekAppts) {
@@ -468,7 +458,6 @@ export function renderWeekTimetable({
 
   container.innerHTML = '';
 
-  // Hàng tiêu đề: Giờ | T2..CN
   const header = document.createElement('div');
   header.className = 'wt-header';
 
@@ -477,7 +466,6 @@ export function renderWeekTimetable({
   corner.innerHTML = '<span>Buổi</span><span>(Thời gian)</span>';
   header.appendChild(corner);
 
-  // Gom lịch theo từng ngày trước để hiển thị số lịch trên tiêu đề từng cột
   const byDate = new Map();
   for (const a of weekAppts) {
     if (!byDate.has(a.date)) byDate.set(a.date, []);
@@ -529,7 +517,6 @@ export function renderWeekTimetable({
     header.appendChild(head);
   }
 
-  // Phần thân bảng: Cột giờ bên trái + 7 cột ngày
   const body = document.createElement('div');
   body.className = 'wt-body';
   body.style.height = `${totalHeight}px`;
@@ -538,7 +525,6 @@ export function renderWeekTimetable({
   timeCol.className = 'wt-time-col';
   timeCol.style.height = `${totalHeight}px`;
 
-  // Thanh dọc đánh dấu buổi Sáng / Chiều / Tối ở cột trái
   const brackets = [
     { cls: 'morning', text: 'Sáng', from: Math.max(timelineStartHour, 5), to: Math.min(timelineEndHour, 12) },
     { cls: 'afternoon', text: 'Chiều', from: Math.max(timelineStartHour, 12), to: Math.min(timelineEndHour, 18) },
@@ -586,7 +572,6 @@ export function renderWeekTimetable({
       col.appendChild(half);
     }
 
-    // Bấm vào ô trống của ngày đó -> đặt lịch đúng ngày & giờ đó
     col.addEventListener('click', (e) => {
       if (e.target.closest('.wt-event')) return;
       if (!onSlotClick) return;
@@ -717,9 +702,6 @@ export function renderWeekTimetable({
   container.append(header, body);
   updateCurrentTimeLine();
 
-  // Trên điện thoại, mỗi khi chuyển sang tuần khác:
-  // - Nếu tuần đó có Hôm nay -> cuộn tới cột Hôm nay
-  // - Nếu là tuần khác -> cuộn về đầu tuần (Thứ 2) thay vì giữ nguyên vị trí cuộn cũ
   const weekKey = weekDays[0]?.dateStr || '';
   if (lastScrolledWeekKey !== weekKey && typeof window !== 'undefined' && window.innerWidth < 768) {
     lastScrolledWeekKey = weekKey;
@@ -732,10 +714,6 @@ export function renderWeekTimetable({
   }
 }
 
-/**
- * Chỉ vẽ thanh đỏ chạy ngang toàn bảng (Asia/Ho_Chi_Minh) khi tuần đang xem có ít nhất 1 lịch làm đang diễn ra ở giờ hiện tại.
- * Nếu không có lịch làm vào giờ hiện tại thì không hiện thanh đỏ.
- */
 export function updateCurrentTimeLine() {
   const existingLine = document.getElementById('current-time-line');
   if (existingLine) existingLine.remove();
@@ -775,7 +753,6 @@ export function updateCurrentTimeLine() {
   line.appendChild(dot);
   body.appendChild(line);
 
-  // Gắn nhãn giờ đỏ trực tiếp vào cột giờ cố định bên trái để vuốt ngang vẫn luôn thấy
   const badge = document.createElement('span');
   badge.id = 'current-time-badge';
   badge.className = 'current-time-badge';
@@ -799,9 +776,6 @@ export function scrollToCurrentTime() {
   scroller.scrollTo({ top: targetTop, behavior: 'smooth' });
 }
 
-/**
- * Mở hộp thoại xem chi tiết lịch hẹn.
- */
 export function openDetailModal(appt, usersMap, currentUser, onEdit, onCancel, overlappingPeers = []) {
   const body = document.getElementById('detail-modal-body');
   const actions = document.getElementById('detail-modal-actions');

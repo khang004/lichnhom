@@ -6,12 +6,10 @@ let animFrameId = null;
 let resizeHandler = null;
 let visibilityHandler = null;
 let midnightTimer = null;
-let overrideDateStr = null;
 
 function buildCandidates(yy) {
   const candidates = [];
 
-  // 1. Tết Dương lịch: 30/12 – 02/01 (ngày chính 01/01)
   for (const baseYear of [yy - 1, yy, yy + 1]) {
     const startJd = jdFromDate(30, 12, baseYear - 1);
     const endJd = jdFromDate(2, 1, baseYear);
@@ -19,7 +17,6 @@ function buildCandidates(yy) {
     candidates.push({ id: 'new-year', name: 'Tết Dương lịch', startJd, endJd, mainJds: [mainJd] });
   }
 
-  // 2. Tết Nguyên đán: 23 tháng Chạp đến mùng 7 (ngày chính mùng 1 Tết)
   for (const lunarYear of [yy - 1, yy, yy + 1]) {
     const [d23, m23, y23] = convertLunar2Solar(23, 12, lunarYear - 1, 0, 7);
     const [d7, m7, y7] = convertLunar2Solar(7, 1, lunarYear, 0, 7);
@@ -35,7 +32,6 @@ function buildCandidates(yy) {
     }
   }
 
-  // 3. Quốc tế Phụ nữ 8/3: 06/03 – 08/03
   candidates.push({
     id: 'women-8-3',
     name: '8/3',
@@ -44,7 +40,6 @@ function buildCandidates(yy) {
     mainJds: [jdFromDate(8, 3, yy)]
   });
 
-  // 4. Giỗ Tổ Hùng Vương 10/3 âm lịch (trước 2 ngày: 08/03 – 10/03 AL)
   for (const lunarYear of [yy - 1, yy, yy + 1]) {
     const [d10, m10, y10] = convertLunar2Solar(10, 3, lunarYear, 0, 7);
     if (d10) {
@@ -59,7 +54,6 @@ function buildCandidates(yy) {
     }
   }
 
-  // 5. 30/4 và 1/5: 27/04 – 03/05
   candidates.push({
     id: 'liberation-30-4',
     name: '30/4 & 1/5',
@@ -68,7 +62,6 @@ function buildCandidates(yy) {
     mainJds: [jdFromDate(30, 4, yy), jdFromDate(1, 5, yy)]
   });
 
-  // 6. Quốc khánh: 30/08 – 03/09 (ngày chính 02/09)
   candidates.push({
     id: 'national-day-2-9',
     name: 'Quốc khánh 2/9',
@@ -77,7 +70,6 @@ function buildCandidates(yy) {
     mainJds: [jdFromDate(2, 9, yy)]
   });
 
-  // 7. Trung thu 15/8 âm lịch (trước 5 ngày: 10/08 – 15/08 AL)
   for (const lunarYear of [yy - 1, yy, yy + 1]) {
     const [d15, m15, y15] = convertLunar2Solar(15, 8, lunarYear, 0, 7);
     if (d15) {
@@ -92,7 +84,6 @@ function buildCandidates(yy) {
     }
   }
 
-  // 8. Phụ nữ Việt Nam 20/10: 18/10 – 20/10
   candidates.push({
     id: 'women-20-10',
     name: '20/10',
@@ -101,7 +92,6 @@ function buildCandidates(yy) {
     mainJds: [jdFromDate(20, 10, yy)]
   });
 
-  // 9. Nhà giáo Việt Nam 20/11: 15/11 – 20/11
   candidates.push({
     id: 'teachers-20-11',
     name: '20/11',
@@ -110,7 +100,6 @@ function buildCandidates(yy) {
     mainJds: [jdFromDate(20, 11, yy)]
   });
 
-  // 10. Noel: 10/12 – 26/12 (ngày chính 25/12)
   candidates.push({
     id: 'noel',
     name: 'Noel',
@@ -138,9 +127,6 @@ export function detectHolidayForDate(dateStr) {
   return matches[0] || null;
 }
 
-/**
- * Trả về tên ngày lễ nếu đúng vào ngày chính (distance === 0) để gắn viền và nhãn trên thẻ lịch.
- */
 export function getExactHolidayLabel(dateStr) {
   const m = detectHolidayForDate(dateStr);
   if (!m || m.distance !== 0) return null;
@@ -405,9 +391,9 @@ function startCanvasParticles(holidayId) {
       themeAttr === 'dark' ||
       (themeAttr !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
     for (const p of particles) {
-      // Tốc độ rơi: d × 9% chiều cao màn hình mỗi giây
+
       p.y += p.d * 0.09 * height * dt;
-      // Đung đưa ngang tối đa 25px × d, chu kỳ 5.7s
+
       const swayX = Math.sin((timeSec / 5.7) * Math.PI * 2 + p.phase) * 25 * p.d;
       const drawX = p.xNorm * width + swayX;
       p.angle += p.spin * dt;
@@ -513,13 +499,7 @@ function applyHolidayForDate(dateStr) {
   return match;
 }
 
-/**
- * Tự động đồng bộ hiệu ứng lễ theo danh sách ngày đang xem trên lịch (tuần hoặc ngày đang chọn).
- */
 export function syncHolidayForDates(dateList) {
-  if (overrideDateStr) {
-    return applyHolidayForDate(overrideDateStr);
-  }
   const dates = Array.isArray(dateList) && dateList.length > 0 ? dateList : [getTodayVN()];
   let bestMatch = null;
   let bestDate = dates[0];
@@ -542,25 +522,13 @@ export function syncHolidayForDates(dateList) {
 
 export function initHolidayDecorations() {
   const runCheck = () => {
-    const targetDate = overrideDateStr || getTodayVN();
+    const targetDate = getTodayVN();
     applyHolidayForDate(targetDate);
   };
 
   runCheck();
   if (!midnightTimer) {
-    // Tự kiểm tra chuyển ngày mỗi 60 giây để tự cập nhật khi mở qua nửa đêm
+
     midnightTimer = setInterval(runCheck, 60000);
   }
-}
-
-/**
- * Hàm kiểm thử chỉ dùng khi phát triển: truyền 'YYYY-MM-DD' để xem thử dịp lễ, hoặc null để về ngày thật.
- */
-export function previewHolidayForDate(dateStr) {
-  overrideDateStr = dateStr || null;
-  return applyHolidayForDate(overrideDateStr || getTodayVN());
-}
-
-if (typeof window !== 'undefined') {
-  window.__testHoliday = previewHolidayForDate;
 }

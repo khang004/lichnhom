@@ -50,7 +50,6 @@ html, body {
   display: none !important;
 }
 
-/* Banner cảnh báo cấu hình */
 .config-banner {
   background: #fef3c7;
   color: #92400e;
@@ -60,7 +59,6 @@ html, body {
   border-bottom: 1px solid #fde68a;
 }
 
-/* Loading */
 .splash-view {
   min-height: 100dvh;
   background: var(--bg);
@@ -104,7 +102,6 @@ html, body {
   to { transform: rotate(360deg); }
 }
 
-/* Login */
 .login-view {
   min-height: 100dvh;
   display: flex;
@@ -147,7 +144,6 @@ html, body {
   font-size: 14px;
 }
 
-/* Header */
 .app-view {
   min-height: 100dvh;
   padding-bottom: calc(80px + env(safe-area-inset-bottom));
@@ -213,7 +209,6 @@ html, body {
   gap: 6px;
 }
 
-/* Giữ nguyên bố cục khi nhãn Tối/Sáng và biểu tượng thay đổi. */
 #btn-toggle-theme {
   flex: 0 0 84px;
   width: 84px;
@@ -237,7 +232,6 @@ html, body {
   text-align: start;
 }
 
-/* Layout */
 .main-layout {
   max-width: 1100px;
   margin: 0 auto;
@@ -269,7 +263,6 @@ html, body {
   box-shadow: var(--shadow-sm);
 }
 
-/* Calendar Toolbar */
 .calendar-toolbar {
   display: flex;
   align-items: center;
@@ -292,7 +285,6 @@ html, body {
   text-align: center;
 }
 
-/* Member filter bar */
 .member-filter-bar {
   display: flex;
   gap: 6px;
@@ -338,7 +330,6 @@ html, body {
   box-shadow: 0 0 0 1.5px #fff;
 }
 
-/* Calendar Grid */
 .calendar-weekdays {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
@@ -427,7 +418,6 @@ html, body {
   font-weight: 600;
 }
 
-/* Day Detail */
 .day-detail-header {
   display: flex;
   align-items: flex-start;
@@ -567,7 +557,6 @@ html, body {
   margin-top: 4px;
 }
 
-/* Buttons & Inputs */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -668,14 +657,16 @@ html, body {
 }
 
 .form-group input,
-.form-group select {
+.form-group select,
+.form-group textarea {
   width: 100%;
   min-height: 44px;
   padding: 8px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  font-size: 15px;
-  background: #fff;
+  font: inherit;
+  font-size: 16px;
+  background: var(--surface);
   color: var(--text);
 }
 
@@ -699,7 +690,6 @@ html, body {
   color: var(--text-muted);
 }
 
-/* FAB */
 .fab {
   position: fixed;
   right: 18px;
@@ -717,7 +707,6 @@ html, body {
   z-index: 30;
 }
 
-/* Modals */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -785,7 +774,6 @@ html, body {
   font-size: 14px;
 }
 
-/* Team Modal */
 .team-modal-body {
   display: flex;
   flex-direction: column;
@@ -852,7 +840,6 @@ html, body {
   cursor: pointer;
 }
 
-/* Toast */
 .toast {
   position: fixed;
   left: 50%;
@@ -879,7 +866,6 @@ html, body {
   background: var(--success);
 }
 
-/* Thanh chọn nhanh buổi Sáng / Chiều / Tối */
 .session-bar {
   display: flex;
   gap: 6px;
@@ -922,7 +908,6 @@ html, body {
   color: #be123c;
 }
 
-/* Lịch biểu theo khung giờ (giống thời khoá biểu) */
 .timeline-scroll {
   max-height: 64dvh;
   overflow-y: auto;
@@ -1016,7 +1001,6 @@ html, body {
   pointer-events: none;
 }
 
-/* Thanh ngang chạy theo giờ hiện tại */
 .current-time-line {
   position: absolute;
   left: 0;
@@ -1050,7 +1034,6 @@ html, body {
   border-radius: 999px;
 }
 
-/* Thẻ lịch hẹn trên trục giờ */
 .timeline-event {
   position: absolute;
   z-index: 5;
@@ -1108,7 +1091,6 @@ html, body {
   text-overflow: ellipsis;
 }
 
-/* Modal xem chi tiết */
 .detail-body {
   display: flex;
   flex-direction: column;
@@ -1142,7 +1124,6 @@ html, body {
   text-decoration: none;
 }
 
-/* Giao diện tổng thể 1 khung thời khoá biểu thống nhất */
 .schedule-container {
   max-width: 1380px;
   margin: 0 auto;
@@ -1213,7 +1194,6 @@ html, body {
   box-shadow: var(--shadow-sm);
 }
 
-/* Bảng thời khoá biểu 7 ngày (giống lịch học) */
 .week-timetable-wrapper {
   background: var(--surface);
   border: 1px solid #e5e7eb;
@@ -1299,7 +1279,6 @@ html, body {
   position: relative;
 }
 
-/* Cột giờ bên trái + vạch buổi Sáng / Chiều / Tối */
 .wt-time-col {
   position: sticky;
   left: 0;
@@ -1359,7 +1338,6 @@ html, body {
   transform: translateY(2px);
 }
 
-/* Cột từng ngày T2..CN */
 .wt-day-col {
   position: relative;
   border-right: 1px solid #eef0f3;
@@ -1391,7 +1369,6 @@ html, body {
   pointer-events: none;
 }
 
-/* Thẻ lịch trên bảng tuần */
 .wt-event {
   position: absolute;
   z-index: 6;
@@ -1440,7 +1417,6 @@ html, body {
   text-overflow: ellipsis;
 }
 
-/* Ô nhập mật khẩu có nút hiện/ẩn + checkbox nhớ mật khẩu */
 .password-field {
   position: relative;
   display: flex;
@@ -1488,7 +1464,6 @@ html, body {
   cursor: pointer;
 }
 
-/* Thanh thời gian trôi màu đỏ gạch ngang toàn bảng tuần (nằm đè lên lịch đang diễn ra) */
 .wt-body .current-time-line {
   position: absolute;
   left: 78px;
@@ -1514,7 +1489,6 @@ html, body {
   pointer-events: none;
 }
 
-/* Thanh đỏ chỉ hiện đè ngang trên thẻ lịch đang diễn ra ở giờ hiện tại */
 .event-time-line {
   position: absolute;
   left: 0;
@@ -1538,7 +1512,6 @@ html, body {
   border-radius: 999px;
 }
 
-/* Nhãn "Lịch trống" cho những ngày chưa có lịch hẹn */
 .wt-empty-day {
   position: absolute;
   inset: 0;
@@ -1551,7 +1524,6 @@ html, body {
   user-select: none;
 }
 
-/* Tab Thống kê doanh thu */
 .stats-view-card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -1664,7 +1636,6 @@ html, body {
   white-space: nowrap;
 }
 
-/* Thông báo mũi tên khi tuần hiện tại trống nhưng tuần sau có lịch */
 .week-hint-banner {
   display: flex;
   align-items: center;
@@ -1706,7 +1677,6 @@ html, body {
   border: 2px solid #fff;
 }
 
-/* Bộ chuyển qua lại giữa các thẻ lịch trùng giờ */
 .wt-event-stacked {
   box-shadow: 0 3px 0 -1px #fff, 0 5px 0 -1px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.08);
 }
@@ -1764,7 +1734,6 @@ html, body {
   padding: 0 2px;
 }
 
-/* Thông báo trùng giờ & nút mũi tên chuyển đổi lớn dễ bấm */
 .wt-overlap-bar {
   display: flex;
   align-items: center;
@@ -1816,7 +1785,6 @@ html, body {
   font-weight: 600;
 }
 
-/* Giao diện Hồ sơ cá nhân hiện đại */
 .profile-sheet {
   max-width: 460px;
   padding: 0;
@@ -1952,7 +1920,6 @@ html, body {
   flex-shrink: 0;
 }
 
-/* Google Material Symbols Outlined */
 .material-symbols-outlined {
   font-variation-settings: 'FILL' 0, 'wght' 500, 'GRAD' 0, 'opsz' 20;
   font-size: 18px;
@@ -1969,7 +1936,6 @@ html, body {
   font-size: 16px;
 }
 
-/* Avatar tròn dùng trên Header, Lịch, Chi tiết, Thống kê */
 .avatar-circle {
   border-radius: 50%;
   object-fit: cover;
@@ -2022,7 +1988,6 @@ html, body {
   gap: 4px;
 }
 
-/* Upload avatar trong Hồ sơ */
 .profile-avatar-wrap {
   position: relative;
   display: inline-block;
@@ -2072,7 +2037,6 @@ html, body {
   padding: 2px 6px;
 }
 
-/* Hiệu ứng hover mượt cho các tab & nút điều hướng */
 .view-switch-btn {
   transition: background-color 0.18s ease, color 0.18s ease, transform 0.14s ease, box-shadow 0.18s ease;
 }
@@ -2122,7 +2086,6 @@ html, body {
   background: #fdf2f8;
 }
 
-/* Giao diện Quản lý nhóm gọn gàng, hỗ trợ nhiều thành viên */
 .team-tabs {
   align-self: flex-start;
 }
@@ -2174,7 +2137,6 @@ html, body {
   background: #fafafa;
 }
 
-/* Trang trí Noel (chỉ hiển thị từ 13/12 đến qua ngày 25/12) */
 .noel-garland {
   position: absolute;
   left: 0;
@@ -2260,7 +2222,6 @@ html, body {
   opacity: 0.92;
 }
 
-/* Hỗ trợ giao diện tối (Dark mode) cho hiệu ứng Noel */
 @media (prefers-color-scheme: dark) {
   .noel-flake {
     color: #e0f2fe;
@@ -2271,7 +2232,6 @@ html, body {
   }
 }
 
-/* Tắt chuyển động khi người dùng bật prefers-reduced-motion */
 @media (prefers-reduced-motion: reduce) {
   .noel-bauble,
   .noel-flake {
@@ -2282,7 +2242,6 @@ html, body {
   }
 }
 
-/* Trang trí ngày lễ Việt Nam (SVG nằm ngay dưới header + Canvas hạt rơi, pointer-events: none) */
 .holiday-garland {
   position: relative;
   width: 100%;
@@ -2329,7 +2288,6 @@ html, body {
   }
 }
 
-/* Thẻ ngày lễ (viền nổi bật + nhãn tên ngày lễ không che lịch) & thẻ Hôm nay */
 .wt-day-top-meta {
   display: flex;
   align-items: center;
@@ -2400,10 +2358,9 @@ html, body {
   white-space: nowrap;
 }
 
-/* Khoá cuộn trang nền khi đang mở hộp thoại (Modal) */
 body.modal-open {
   overflow: hidden;
-  touch-action: none;
+  overscroll-behavior: none;
 }
 
 body.modal-open .week-timetable-wrapper {
@@ -2415,10 +2372,9 @@ body.modal-open .week-timetable-wrapper {
 }
 
 .modal-sheet {
-  touch-action: pan-y;
+  touch-action: pan-y pinch-zoom;
 }
 
-/* Tối ưu giao diện gọn gàng, dễ nhìn, dễ thao tác trên điện thoại */
 @media (max-width: 767px) {
   .app-header {
     padding: calc(8px + env(safe-area-inset-top)) 10px 8px;
@@ -2579,7 +2535,6 @@ body.modal-open .week-timetable-wrapper {
   }
 }
 
-/* Chống tràn ngang toàn trang & chống tự phóng to khi bấm ô nhập trên điện thoại */
 .app-view,
 .schedule-container,
 .app-header {
@@ -2633,7 +2588,6 @@ body.modal-open .week-timetable-wrapper {
   }
 }
 
-/* Giao diện Tối (Dark Mode) */
 :root[data-theme="dark"] {
   --bg: #0f172a;
   --surface: #1e293b;
@@ -2761,7 +2715,6 @@ body.modal-open .week-timetable-wrapper {
   background: #263348;
 }
 
-/* Sửa lỗi nút trên header đè lên chữ "Lịch Makeup" ở màn hình điện thoại */
 @media (max-width: 767px) {
   .app-header {
     flex-wrap: wrap;
@@ -2799,7 +2752,6 @@ body.modal-open .week-timetable-wrapper {
   }
 }
 
-/* Hiệu ứng chuyển lịch mượt mà nối tiếp nhau (tuần cũ trượt ra nối tiếp tuần mới trượt vào) */
 @keyframes slide-in-from-right {
   from {
     transform: translateX(100%);
@@ -2869,7 +2821,6 @@ body.modal-open .week-timetable-wrapper {
   }
 }
 
-/* Không giữ hiệu ứng chạm trên các nút điều hướng của điện thoại. */
 @media (hover: none), (pointer: coarse) {
   .header-actions .btn-ghost,
   .header-actions .btn-ghost:hover,
@@ -2909,7 +2860,6 @@ body.modal-open .week-timetable-wrapper {
   transform: none;
 }
 
-/* Khung bao ngoài cố định hiệu ứng chuyển tuần không làm lệch bảng bên trong */
 .week-stage {
   position: relative;
   width: 100%;
@@ -2922,7 +2872,6 @@ body.modal-open .week-timetable-wrapper {
   overscroll-behavior: none;
 }
 
-/* Tab Đăng nhập / Đăng ký */
 .auth-tabs {
   display: flex;
   width: 100%;
@@ -2935,7 +2884,6 @@ body.modal-open .week-timetable-wrapper {
   font-size: 14px;
 }
 
-/* Nâng cấp giao diện hiện đại cho Lịch Nhóm & icon ổ khóa đăng nhập */
 .login-view {
   background: radial-gradient(circle at top right, rgba(236, 72, 153, 0.12), transparent 45%),
     radial-gradient(circle at bottom left, rgba(190, 24, 93, 0.08), transparent 45%),
@@ -2997,7 +2945,6 @@ body.modal-open .week-timetable-wrapper {
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
 }
 
-/* Thẻ hiển thị mã mời nhóm trong Quản lý nhóm */
 .invite-code-card {
   display: flex;
   align-items: center;
@@ -3030,7 +2977,6 @@ body.modal-open .week-timetable-wrapper {
   letter-spacing: 0.05em;
 }
 
-/* Banner thông báo khi chưa tham gia nhóm nào */
 .no-group-banner {
   display: flex;
   flex-wrap: wrap;
@@ -3052,7 +2998,6 @@ body.modal-open .week-timetable-wrapper {
   flex-wrap: wrap;
 }
 
-/* Tạo khoảng hở an toàn bên phải thẻ lịch trên mobile để không bị cắt góc card */
 @media (max-width: 767px) {
   .week-timetable {
     padding-right: 6px;
@@ -3060,5 +3005,141 @@ body.modal-open .week-timetable-wrapper {
   .toast {
     top: calc(12px + env(safe-area-inset-top));
     bottom: auto;
+  }
+}
+
+:root {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+.form-stack,
+.form-row,
+.password-field {
+  min-width: 0;
+}
+
+.form-group :is(input, select, textarea),
+.team-search-input,
+.stats-picker {
+  max-width: 100%;
+  min-width: 0;
+  font-family: inherit;
+  font-size: 16px;
+  line-height: 1.4;
+  scroll-margin-block: 20px;
+  caret-color: var(--primary);
+}
+
+.form-group :is(input, select, textarea):not([type="color"]),
+.team-search-input {
+  min-height: 48px;
+}
+
+:root .form-group :is(input, select, textarea):focus,
+:root .team-search-input:focus,
+:root .stats-picker:focus {
+  border-color: var(--primary);
+  outline: none;
+  box-shadow: none;
+}
+
+.form-group input::placeholder,
+.form-group textarea::placeholder,
+.team-search-input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.75;
+}
+
+.form-group input:-webkit-autofill,
+.form-group input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--text);
+  -webkit-box-shadow: 0 0 0 1000px var(--surface) inset;
+  caret-color: var(--primary);
+}
+
+.password-field input {
+  padding-right: 52px;
+}
+
+.toggle-pw-btn {
+  width: 44px;
+  height: 44px;
+  right: 2px;
+  touch-action: manipulation;
+}
+
+.form-group textarea {
+  resize: vertical;
+  min-height: 96px;
+}
+
+@media (pointer: coarse) {
+  .modal-backdrop {
+    top: var(--input-viewport-top, 0px);
+    bottom: auto;
+    height: var(--input-viewport-height, 100dvh);
+  }
+
+  .modal-sheet {
+    min-height: 0;
+    max-height: min(92dvh, calc(var(--input-viewport-height, 100dvh) - 16px));
+    overflow-y: auto;
+    scroll-padding-block: 20px;
+    overscroll-behavior-y: contain;
+  }
+
+  .keyboard-open .modal-backdrop {
+    align-items: flex-start;
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  .keyboard-open .login-view {
+    align-items: flex-start;
+    min-height: var(--input-viewport-height, 100dvh);
+    padding-top: 16px;
+    padding-bottom: 24px;
+  }
+}
+
+@media (max-width: 480px) {
+  .form-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .form-row:has(input[type="color"]) {
+    grid-template-columns: minmax(0, 1fr) 64px;
+  }
+
+  .login-view {
+    padding-inline: 12px;
+  }
+
+  .login-card {
+    padding: 24px 16px;
+  }
+
+  .profile-form-body {
+    padding-inline: 12px;
+  }
+
+  .form-group :is(input[type="date"], input[type="time"], input[type="month"]) {
+    display: block;
+    width: 100%;
+    min-inline-size: 0;
+  }
+
+  .form-group input::-webkit-date-and-time-value {
+    text-align: left;
+  }
+
+  .modal-actions {
+    flex-wrap: wrap;
+  }
+
+  .modal-actions > .btn {
+    flex: 1 1 auto;
+    min-height: 48px;
   }
 }

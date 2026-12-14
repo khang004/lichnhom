@@ -1,5 +1,5 @@
-// Sao chép nội dung này sang firebase-config.js và thay bằng cấu hình Firebase của bạn.
-// Lấy tại: Firebase Console -> Project Settings -> Your apps -> Web app -> SDK setup and configuration.
+
+
 export const firebaseConfig = {
   apiKey: "YOUR_API_KEY",
   authDomain: "YOUR_PROJECT_ID.firebaseapp.com",

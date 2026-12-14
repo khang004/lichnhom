@@ -6,7 +6,6 @@
   <meta name="theme-color" content="#be185d" />
   <meta name="description" content="Ứng dụng đặt và quản lý lịch Makeup nội bộ cho nhóm" />
 
-  <!-- PWA & iOS Home Screen Support -->
   <link rel="manifest" href="manifest.json" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -21,24 +20,21 @@
   <link rel="stylesheet" href="css/styles.css" />
 </head>
 <body>
-  <!-- Cảnh báo nếu chưa cấu hình Firebase -->
+
   <div id="config-banner" class="config-banner hidden">
     <strong>Chưa cấu hình Firebase:</strong> Hãy điền thông tin project Firebase vào tệp
     <code>public/js/firebase-config.js</code> theo hướng dẫn trong <code>README.md</code>.
   </div>
 
-  <!-- Splash logo hiển thị khi mở ứng dụng -->
   <div id="splash-view" class="splash-view" aria-label="Lịch Nhóm">
     <img src="icons/icon-192.png" alt="Logo Lịch Nhóm" />
   </div>
 
-  <!-- Màn hình tải lịch sau khi xác thực tài khoản -->
   <div id="loading-view" class="loading-view hidden">
     <div class="spinner"></div>
     <p>Đang tải Lịch Nhóm...</p>
   </div>
 
-  <!-- Màn hình đăng nhập -->
   <main id="login-view" class="login-view hidden">
     <div class="login-card">
       <div class="login-logo" aria-hidden="true">
@@ -55,7 +51,7 @@
       <form id="login-form" class="form-stack">
         <div class="form-group">
           <label for="login-email">Email</label>
-          <input id="login-email" type="email" inputmode="email" autocomplete="email" required placeholder="ten@nhom.vn" />
+          <input id="login-email" autocapitalize="none" spellcheck="false" type="email" inputmode="email" autocomplete="email" required placeholder="Nhập email" />
         </div>
         <div class="form-group">
           <label for="login-password">Mật khẩu</label>
@@ -79,7 +75,7 @@
         <p>Nhập email đã đăng ký để nhận liên kết đặt lại mật khẩu.</p>
         <div class="form-group">
           <label for="reset-email">Email</label>
-          <input id="reset-email" type="email" inputmode="email" autocomplete="email" required placeholder="ten@nhom.vn" />
+          <input id="reset-email" autocapitalize="none" spellcheck="false" type="email" inputmode="email" autocomplete="email" required placeholder="Nhập email đã đăng ký" />
         </div>
         <p id="reset-password-error" class="form-error hidden" role="alert"></p>
         <p id="reset-password-success" class="hidden" role="status"></p>
@@ -91,7 +87,7 @@
         <div class="form-row">
           <div class="form-group">
             <label for="reg-name">Họ tên hiển thị</label>
-            <input id="reg-name" type="text" required placeholder="VD: Ngọc Anh" />
+            <input id="reg-name" autocomplete="name" type="text" required placeholder="Nhập họ tên" />
           </div>
           <div class="form-group">
             <label for="reg-color">Màu lịch</label>
@@ -100,7 +96,7 @@
         </div>
         <div class="form-group">
           <label for="reg-email">Email (mỗi email 1 tài khoản)</label>
-          <input id="reg-email" type="email" inputmode="email" autocomplete="email" required placeholder="ngocanh@gmail.com" />
+          <input id="reg-email" autocapitalize="none" spellcheck="false" type="email" inputmode="email" autocomplete="email" required placeholder="Nhập email" />
         </div>
         <div class="form-group">
           <label for="reg-password">Mật khẩu (≥ 6 ký tự)</label>
@@ -126,7 +122,6 @@
     </div>
   </main>
 
-  <!-- Modal Tạo hoặc Tham gia nhóm (hiện khi bấm từ thông báo trên lịch) -->
   <div id="group-setup-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="group-setup-title">
     <div class="modal-sheet modal-sheet-sm">
       <div class="modal-header">
@@ -142,11 +137,11 @@
       <form id="group-setup-form" class="form-stack">
         <div id="setup-create-box" class="form-group">
           <label for="setup-group-name">Tên nhóm mới (bạn sẽ là Trưởng nhóm)</label>
-          <input id="setup-group-name" type="text" placeholder="VD: Nhóm Makeup, Nhóm Chụp Ảnh..." />
+          <input id="setup-group-name" type="text" placeholder="Nhập tên nhóm" />
         </div>
         <div id="setup-join-box" class="form-group hidden">
           <label for="setup-invite-code">Mã mời nhóm (do Trưởng nhóm gửi)</label>
-          <input id="setup-invite-code" type="text" placeholder="VD: LN-4829" style="text-transform:uppercase" />
+          <input id="setup-invite-code" autocapitalize="characters" spellcheck="false" autocomplete="off" type="text" placeholder="Nhập mã mời" style="text-transform:uppercase" />
         </div>
         <p id="group-setup-error" class="form-error hidden"></p>
         <div class="modal-actions">
@@ -157,7 +152,6 @@
     </div>
   </div>
 
-  <!-- Màn hình chính của ứng dụng -->
   <div id="app-view" class="app-view hidden">
     <header class="app-header">
       <div class="header-left">
@@ -198,7 +192,7 @@
     </header>
 
     <main class="schedule-container">
-      <!-- Thanh công cụ trên cùng -->
+
       <div class="schedule-toolbar">
         <div class="toolbar-left">
           <div class="month-nav">
@@ -226,7 +220,6 @@
         </div>
       </div>
 
-      <!-- Thông báo khi tài khoản chưa tham gia nhóm nào -->
       <div id="no-group-banner" class="no-group-banner hidden">
         <div class="no-group-text">
           <strong>Bạn chưa tham gia nhóm nào.</strong> Hãy tạo nhóm mới hoặc nhập mã mời để xem và đặt lịch chung.
@@ -237,17 +230,14 @@
         </div>
       </div>
 
-      <!-- Thông báo mũi tên nếu tuần hiện tại trống nhưng tuần sau có lịch -->
       <button id="week-hint-banner" type="button" class="week-hint-banner hidden"></button>
 
-      <!-- Giao diện chính: Bảng thời khoá biểu tuần (Sáng / Chiều / Tối + T2..CN) -->
       <div id="week-stage" class="week-stage">
         <section id="week-timetable-view" class="week-timetable-wrapper" aria-label="Thời khoá biểu tuần">
           <div id="week-timetable" class="week-timetable"></div>
         </section>
       </div>
 
-      <!-- Giao diện lịch tháng (khi bấm chuyển sang Tháng) -->
       <section id="month-view" class="month-view-card hidden" aria-label="Lịch tháng">
         <div class="calendar-weekdays" aria-hidden="true">
           <div>T2</div>
@@ -260,7 +250,7 @@
         </div>
         <div id="calendar-grid" class="calendar-grid" role="grid"></div>
       </section>
-      <!-- Giao diện thống kê doanh thu -->
+
       <section id="stats-view" class="stats-view-card hidden" aria-label="Thống kê số tiền">
         <div class="stats-controls">
           <div class="view-switch" role="group" aria-label="Kỳ thống kê">
@@ -271,7 +261,7 @@
           <div class="stats-picker-wrap">
             <input id="stats-date-input" type="date" class="stats-picker" />
             <input id="stats-month-input" type="month" class="stats-picker hidden" />
-            <input id="stats-year-input" type="number" min="2020" max="2100" class="stats-picker hidden" placeholder="2026" />
+            <input id="stats-year-input" type="number" min="2020" max="2100" class="stats-picker hidden" placeholder="Nhập năm" />
           </div>
         </div>
 
@@ -280,11 +270,9 @@
       </section>
     </main>
 
-    <!-- Nút đặt lịch nhanh nổi trên điện thoại -->
     <button id="fab-add-appt" type="button" class="fab" aria-label="Đặt lịch mới">+</button>
   </div>
 
-  <!-- Modal Đặt / Sửa lịch -->
   <div id="appointment-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="appt-modal-title">
     <div class="modal-sheet">
       <div class="modal-header">
@@ -302,29 +290,22 @@
         <div class="form-row">
           <div class="form-group">
             <label for="appt-customer-name">Tên khách</label>
-            <input id="appt-customer-name" type="text" required placeholder="VD: Chị Lan" />
+            <input id="appt-customer-name" type="text" required placeholder="Nhập tên khách hàng" />
           </div>
           <div class="form-group">
             <label for="appt-customer-phone">Số điện thoại</label>
-            <input id="appt-customer-phone" type="tel" inputmode="tel" required placeholder="09xx xxx xxx" />
+            <input id="appt-customer-phone" type="tel" inputmode="tel" required placeholder="Nhập số điện thoại" />
           </div>
         </div>
 
         <div class="form-group">
           <label for="appt-service">Dịch vụ</label>
-          <input id="appt-service" type="text" list="service-suggestions" required placeholder="VD: Makeup cô dâu + làm tóc" />
-          <datalist id="service-suggestions">
-            <option value="Makeup cô dâu"></option>
-            <option value="Makeup dự tiệc"></option>
-            <option value="Makeup chụp ảnh"></option>
-            <option value="Makeup kỷ yếu"></option>
-            <option value="Makeup + Làm tóc"></option>
-          </datalist>
+          <input id="appt-service" type="text" required placeholder="Nhập dịch vụ" />
         </div>
 
         <div class="form-group">
           <label for="appt-location">Địa điểm</label>
-          <input id="appt-location" type="text" required placeholder="VD: Quận 1, TP.HCM hoặc Tại tiệm" />
+          <input id="appt-location" type="text" required placeholder="Nhập địa điểm" />
         </div>
 
         <div class="form-row">
@@ -334,7 +315,7 @@
           </div>
           <div class="form-group">
             <label for="appt-price">Giá tiền (VNĐ)</label>
-            <input id="appt-price" type="text" inputmode="decimal" required placeholder="VD: 500,000 hoặc 500,000.5" />
+            <input id="appt-price" type="text" inputmode="decimal" required placeholder="Nhập giá tiền" />
           </div>
         </div>
 
@@ -359,7 +340,6 @@
     </div>
   </div>
 
-  <!-- Modal Xác nhận huỷ lịch (không xoá dữ liệu) -->
   <div id="cancel-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cancel-modal-title">
     <div class="modal-sheet modal-sheet-sm">
       <div class="modal-header">
@@ -372,7 +352,7 @@
         <p class="helper-text">Lịch huỷ vẫn được lưu lại để đối chiếu và sẽ giải phóng khung giờ cho người phụ trách.</p>
         <div class="form-group">
           <label for="cancel-reason">Lý do huỷ (không bắt buộc)</label>
-          <input id="cancel-reason" type="text" placeholder="VD: Khách dời ngày" />
+          <input id="cancel-reason" type="text" placeholder="Nhập lý do hủy" />
         </div>
         <p id="cancel-form-error" class="form-error hidden"></p>
         <div class="modal-actions">
@@ -383,7 +363,6 @@
     </div>
   </div>
 
-  <!-- Modal Quản lý thành viên (chỉ Trưởng nhóm) -->
   <div id="team-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="team-modal-title">
     <div class="modal-sheet">
       <div class="modal-header">
@@ -420,7 +399,7 @@
             <div class="form-row">
               <div class="form-group">
                 <label for="new-member-name">Họ tên</label>
-                <input id="new-member-name" type="text" required placeholder="VD: Ngọc Anh" />
+                <input id="new-member-name" type="text" required placeholder="Nhập họ tên" />
               </div>
               <div class="form-group">
                 <label for="new-member-color">Màu lịch</label>
@@ -429,12 +408,12 @@
             </div>
             <div class="form-group">
               <label for="new-member-email">Email đăng nhập</label>
-              <input id="new-member-email" type="email" required placeholder="ngocanh@nhommakeup.vn" />
+              <input id="new-member-email" inputmode="email" autocomplete="off" autocapitalize="none" spellcheck="false" type="email" required placeholder="Nhập email" />
             </div>
             <div class="form-row">
               <div class="form-group">
                 <label for="new-member-password">Mật khẩu (≥ 6 ký tự)</label>
-                <input id="new-member-password" type="password" minlength="6" required placeholder="Tối thiểu 6 ký tự" />
+                <input id="new-member-password" autocomplete="new-password" type="password" minlength="6" required placeholder="Tối thiểu 6 ký tự" />
               </div>
               <div class="form-group">
                 <label for="new-member-role">Vai trò</label>
@@ -464,7 +443,6 @@
     </div>
   </div>
 
-  <!-- Modal Xem chi tiết lịch hẹn -->
   <div id="detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="detail-modal-title">
     <div class="modal-sheet modal-sheet-sm">
       <div class="modal-header">
@@ -476,13 +454,12 @@
     </div>
   </div>
 
-  <!-- Modal Chỉnh sửa hồ sơ cá nhân -->
   <div id="profile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="profile-modal-title">
     <div class="modal-sheet profile-sheet">
       <div class="profile-hero">
         <button type="button" class="icon-btn modal-close profile-close-btn" data-close-modal="profile-modal" aria-label="Đóng">✕</button>
         <div class="profile-avatar-wrap">
-          <div id="profile-avatar" class="profile-avatar">K</div>
+          <div id="profile-avatar" class="profile-avatar"></div>
           <label for="profile-avatar-input" class="profile-avatar-edit" title="Chọn ảnh đại diện">
             <span class="material-symbols-outlined">photo_camera</span>
           </label>
@@ -503,7 +480,7 @@
           <div class="profile-section-label">Thông tin hiển thị</div>
           <div class="form-group">
             <label for="profile-name">Họ tên hiển thị</label>
-            <input id="profile-name" type="text" required placeholder="Nhập tên của bạn" />
+            <input id="profile-name" autocomplete="name" type="text" required placeholder="Nhập tên của bạn" />
           </div>
 
           <div class="form-group">
@@ -529,7 +506,7 @@
           <div class="form-group">
             <label for="profile-new-password">Mật khẩu mới (để trống nếu không đổi)</label>
             <div class="password-field">
-              <input id="profile-new-password" type="password" minlength="6" placeholder="Tối thiểu 6 ký tự" />
+              <input id="profile-new-password" autocomplete="new-password" type="password" minlength="6" placeholder="Tối thiểu 6 ký tự" />
               <button type="button" class="toggle-pw-btn" data-toggle-pw="profile-new-password" aria-label="Hiện/ẩn mật khẩu">
                 <span class="material-symbols-outlined">visibility</span>
               </button>
@@ -550,7 +527,6 @@
     </div>
   </div>
 
-  <!-- Modal Hướng dẫn cài App về điện thoại (Android & iOS) -->
   <div id="install-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="install-modal-title">
     <div class="modal-sheet modal-sheet-sm">
       <div class="modal-header" style="justify-content:center;position:relative;border-bottom:none;padding-bottom:4px;">
@@ -577,7 +553,6 @@
     </div>
   </div>
 
-  <!-- Modal Xác nhận (thay thế confirm/alert) -->
   <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
     <div class="modal-sheet modal-sheet-sm">
       <div class="modal-header">
@@ -594,7 +569,6 @@
     </div>
   </div>
 
-  <!-- Thông báo nổi (Toast) -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script type="module" src="js/app.js"></script>

@@ -64,9 +64,7 @@ export function subscribeAuth(callback) {
       const userRef = doc(db, 'users', firebaseUser.uid);
       unsubscribeProfile = onSnapshot(userRef, { includeMetadataChanges: true }, (userSnap) => {
         if (registrationInProgress || auth.currentUser?.uid !== firebaseUser.uid) return;
-        // Chỉ đổi nhóm sau khi máy chủ chấp nhận ghi hồ sơ. Nếu cập nhật bị
-        // từ chối, không khởi chạy truy vấn nhóm bằng groupId tạm trên máy.
-        // includeMetadataChanges bảo đảm nhận lại snapshot khi ghi thành công.
+
         if (userSnap.metadata.hasPendingWrites) return;
         if (!userSnap.exists()) {
           callback({
@@ -112,7 +110,7 @@ export function getPasswordResetWaitSeconds() {
   try {
     const saved = Number(localStorage.getItem(RESET_COOLDOWN_KEY));
     if (Number.isFinite(saved)) resetNextAllowedAt = Math.max(resetNextAllowedAt, saved);
-  } catch (_) { /* Vẫn áp dụng thời gian chờ trong phiên nếu không lưu được. */ }
+  } catch (_) {                                                                 }
   return Math.max(0, Math.ceil((resetNextAllowedAt - Date.now()) / 1000));
 }
 
@@ -123,7 +121,7 @@ export async function resetPasswordWithEmail(email) {
     error.code = 'auth/reset-cooldown';
     throw error;
   }
-  // Giới hạn mọi lần thử, kể cả khi lỗi, trước khi bắt đầu gọi Firebase.
+
   resetNextAllowedAt = Date.now() + RESET_COOLDOWN_MS;
   try { localStorage.setItem(RESET_COOLDOWN_KEY, String(resetNextAllowedAt)); } catch (_) {}
   auth.languageCode = 'vi';
@@ -173,9 +171,6 @@ async function verifyInviteCode(rawCode) {
   return { groupId: code, groupName: data.name || code };
 }
 
-/**
- * Gán nhóm cho tài khoản cũ chưa có groupId.
- */
 export async function assignGroupToCurrentUser({ uid, mode, groupName, inviteCode }) {
   let groupInfo;
   let role = 'member';
@@ -198,9 +193,6 @@ export async function assignGroupToCurrentUser({ uid, mode, groupName, inviteCod
   return { ...groupInfo, role };
 }
 
-/**
- * Thành viên tự đăng ký tài khoản mới (mỗi email chỉ 1 tài khoản, chưa gán nhóm).
- */
 export async function registerWithEmail({ name, email, password, color }) {
   const cleanName = (name || '').trim();
   const cleanEmail = (email || '').trim().toLowerCase();
@@ -358,7 +350,6 @@ function validateAppointmentInput(input) {
   return { startMin, endMin, price };
 }
 
-// Scoped keys prevent an old group's lock blocking the same user in a new group.
 function lockKey(groupId, uid, date) { return groupId + '_' + uid + '_' + date; }
 async function legacySlots(uid, date, groupId) {
   try {
@@ -375,9 +366,6 @@ function lockPayload(groupId, assigneeId, date, slots, appointmentId) {
   return { groupId, assigneeId, date, slots, sortedIds, appointmentId, updatedAt: serverTimestamp() };
 }
 
-/**
- * Đặt lịch mới với Firestore Transaction để chống trùng giờ cho cùng người phụ trách.
- */
 export async function createAppointment(input, currentUser) {
   const { startMin, endMin, price } = validateAppointmentInput(input);
   if (currentUser.role !== 'leader' && input.assigneeId !== currentUser.uid) {
@@ -398,7 +386,7 @@ export async function createAppointment(input, currentUser) {
           `Người phụ trách đã có lịch trùng giờ trong ngày ${input.date}. Vui lòng chọn khung giờ khác.`
         );
       }
-      // Giữ nguyên slotId
+
       void slotId;
     }
 
@@ -429,9 +417,6 @@ export async function createAppointment(input, currentUser) {
   return apptRef.id;
 }
 
-/**
- * Cập nhật lịch với Firestore Transaction (hỗ trợ đổi giờ, đổi ngày, hoặc đổi người phụ trách nếu là Trưởng nhóm).
- */
 export async function updateAppointment(apptId, input, currentUser) {
   const { startMin, endMin, price } = validateAppointmentInput(input);
   const apptRef = doc(db, 'appointments', apptId);
@@ -463,7 +448,6 @@ export async function updateAppointment(apptId, input, currentUser) {
     const oldLockRef = doc(db, 'dayLocks', oldLockId);
     const newLockRef = doc(db, 'dayLocks', newLockId);
 
-    // Đọc toàn bộ document cần thiết trước khi ghi
     const oldLockSnap = await tx.get(oldLockRef);
     const newLockSnap = oldLockId === newLockId ? oldLockSnap : await tx.get(newLockRef);
 
@@ -505,9 +489,6 @@ export async function updateAppointment(apptId, input, currentUser) {
   });
 }
 
-/**
- * Huỷ lịch không xoá dữ liệu: đặt status = 'cancelled' và giải phóng khung giờ trong dayLocks.
- */
 export async function cancelAppointment(apptId, reason, currentUser) {
   const apptRef = doc(db, 'appointments', apptId);
   const before = await getDoc(apptRef);
@@ -546,10 +527,6 @@ export async function cancelAppointment(apptId, reason, currentUser) {
   });
 }
 
-/**
- * Trưởng nhóm tạo tài khoản thành viên mới mà không làm đăng xuất phiên hiện tại
- * (dùng Secondary Firebase App instance).
- */
 export async function createTeamMember({ name, email, password, role, color, groupId, groupName }) {
   const secondaryName = 'member-creator';
   const secondaryApp = getApps().some((a) => a.name === secondaryName)
@@ -613,7 +590,7 @@ export async function disbandGroup(groupId) {
   for (const member of members.docs) {
     batch.update(member.ref, { groupId: '', groupName: '', groupJoinedAt: null, role: 'member', updatedAt: serverTimestamp() });
   }
-  // Keep the invite code reserved so a new group cannot inherit old appointments.
+
   batch.update(doc(db, 'groups', groupId), { active: false });
   await batch.commit();
 }

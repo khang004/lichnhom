@@ -2,9 +2,6 @@ import { getTodayVN } from './timezone.js';
 
 const SNOWFLAKE_COUNT = 35;
 
-/**
- * Chỉ bật trang trí Noel từ 13/12 đến hết 26/12 (qua ngày Noel) theo múi giờ Asia/Ho_Chi_Minh.
- */
 export function isNoelSeasonVN() {
   const [, monthStr, dayStr] = getTodayVN().split('-');
   const month = Number(monthStr);

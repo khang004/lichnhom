@@ -1,10 +1,11 @@
-const CACHE_NAME = 'makeup-calendar-v89';
+const CACHE_NAME = 'makeup-calendar-v92';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.json',
   './css/styles.css',
   './js/app.js',
+  './js/mobile-inputs.js',
   './js/ui.js',
   './js/timezone.js',
   './js/lunar-vn.js',
@@ -42,10 +43,9 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Chỉ cache tài nguyên cùng nguồn; bỏ qua Firebase / Google APIs để realtime hoạt động chuẩn
+
   if (url.origin !== self.location.origin || url.pathname.includes('/push/')) return;
 
-  // Network-first để luôn nhận bản cập nhật mới khi deploy Firebase Hosting
   event.respondWith(
     fetch(request)
       .then((response) => {

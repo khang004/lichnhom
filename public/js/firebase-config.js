@@ -1,5 +1,5 @@
-// Thay các giá trị bên dưới bằng cấu hình từ Firebase Console của bạn
-// (Project Settings -> Your apps -> Web app -> firebaseConfig)
+
+
 export const firebaseConfig = {
   apiKey: "AIzaSyCrLyyNfHdZFcv99-tay_WYwBalEXixO3k",
   authDomain: "makeup-43b9a.firebaseapp.com",

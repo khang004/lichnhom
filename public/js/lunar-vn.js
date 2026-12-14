@@ -1,7 +1,4 @@
-/**
- * Thuật toán Âm lịch Việt Nam (múi giờ UTC+7) theo Hồ Ngọc Đức.
- * Không dùng lịch Trung Quốc (UTC+8) và không ghi cứng theo từng năm.
- */
+
 
 const PI = Math.PI;
 const TIMEZONE_VN = 7;
@@ -123,9 +120,6 @@ function getLeapMonthOffset(a11, timeZone = TIMEZONE_VN) {
   return i - 1;
 }
 
-/**
- * Chuyển Dương lịch (dd, mm, yy) sang Âm lịch Việt Nam [lunarDay, lunarMonth, lunarYear, lunarLeap].
- */
 export function convertSolar2Lunar(dd, mm, yy, timeZone = TIMEZONE_VN) {
   const dayNumber = jdFromDate(dd, mm, yy);
   const k = INT((dayNumber - 2415021.076998695) / 29.530588853);
@@ -165,9 +159,6 @@ export function convertSolar2Lunar(dd, mm, yy, timeZone = TIMEZONE_VN) {
   return [lunarDay, lunarMonth, lunarYear, lunarLeap];
 }
 
-/**
- * Chuyển Âm lịch Việt Nam sang Dương lịch [dd, mm, yy].
- */
 export function convertLunar2Solar(lunarDay, lunarMonth, lunarYear, lunarLeap = 0, timeZone = TIMEZONE_VN) {
   let a11, b11;
   if (lunarMonth < 11) {
