@@ -2446,8 +2446,14 @@ body.modal-open .week-timetable-wrapper {
   border-left-width: 4px;
   border-radius: 10px;
   background: var(--surface-soft);
-  color: var(--text);
+  color: #111827;
   cursor: pointer;
+}
+
+.booked-week-head,
+.booked-day-title {
+  cursor: pointer;
+  color: #111827;
 }
 
 .booked-appt-item.cancelled {
@@ -2458,7 +2464,7 @@ body.modal-open .week-timetable-wrapper {
 .booked-appt-time {
   font-weight: 700;
   font-size: 13px;
-  color: var(--primary);
+  color: #111827;
   white-space: nowrap;
 }
 
@@ -2470,12 +2476,22 @@ body.modal-open .week-timetable-wrapper {
 .booked-appt-title {
   font-weight: 600;
   font-size: 13.5px;
+  color: #111827;
 }
 
 .booked-appt-meta {
   font-size: 12px;
-  color: var(--muted);
+  color: #1f2937;
   margin-top: 2px;
+}
+
+:root[data-theme="dark"] .booked-week-head,
+:root[data-theme="dark"] .booked-day-title,
+:root[data-theme="dark"] .booked-appt-item,
+:root[data-theme="dark"] .booked-appt-time,
+:root[data-theme="dark"] .booked-appt-title,
+:root[data-theme="dark"] .booked-appt-meta {
+  color: #f3f4f6;
 }
 
 @media (max-width: 767px) {
@@ -2724,8 +2740,14 @@ body.modal-open .week-timetable-wrapper {
   border-left-width: 4px;
   border-radius: 10px;
   background: var(--surface-soft);
-  color: var(--text);
+  color: #111827;
   cursor: pointer;
+}
+
+.booked-week-head,
+.booked-day-title {
+  cursor: pointer;
+  color: #111827;
 }
 
 .booked-appt-item.cancelled {
@@ -2736,7 +2758,7 @@ body.modal-open .week-timetable-wrapper {
 .booked-appt-time {
   font-weight: 700;
   font-size: 13px;
-  color: var(--primary);
+  color: #111827;
   white-space: nowrap;
 }
 
@@ -2748,12 +2770,22 @@ body.modal-open .week-timetable-wrapper {
 .booked-appt-title {
   font-weight: 600;
   font-size: 13.5px;
+  color: #111827;
 }
 
 .booked-appt-meta {
   font-size: 12px;
-  color: var(--muted);
+  color: #1f2937;
   margin-top: 2px;
+}
+
+:root[data-theme="dark"] .booked-week-head,
+:root[data-theme="dark"] .booked-day-title,
+:root[data-theme="dark"] .booked-appt-item,
+:root[data-theme="dark"] .booked-appt-time,
+:root[data-theme="dark"] .booked-appt-title,
+:root[data-theme="dark"] .booked-appt-meta {
+  color: #f3f4f6;
 }
 
 @media (max-width: 767px) {
@@ -2992,8 +3024,14 @@ body.modal-open .week-timetable-wrapper {
   border-left-width: 4px;
   border-radius: 10px;
   background: var(--surface-soft);
-  color: var(--text);
+  color: #111827;
   cursor: pointer;
+}
+
+.booked-week-head,
+.booked-day-title {
+  cursor: pointer;
+  color: #111827;
 }
 
 .booked-appt-item.cancelled {
@@ -3004,7 +3042,7 @@ body.modal-open .week-timetable-wrapper {
 .booked-appt-time {
   font-weight: 700;
   font-size: 13px;
-  color: var(--primary);
+  color: #111827;
   white-space: nowrap;
 }
 
@@ -3016,12 +3054,22 @@ body.modal-open .week-timetable-wrapper {
 .booked-appt-title {
   font-weight: 600;
   font-size: 13.5px;
+  color: #111827;
 }
 
 .booked-appt-meta {
   font-size: 12px;
-  color: var(--muted);
+  color: #1f2937;
   margin-top: 2px;
+}
+
+:root[data-theme="dark"] .booked-week-head,
+:root[data-theme="dark"] .booked-day-title,
+:root[data-theme="dark"] .booked-appt-item,
+:root[data-theme="dark"] .booked-appt-time,
+:root[data-theme="dark"] .booked-appt-title,
+:root[data-theme="dark"] .booked-appt-meta {
+  color: #f3f4f6;
 }
 
 @media (max-width: 767px) {
@@ -3058,6 +3106,23 @@ body.modal-open .week-timetable-wrapper {
 
   .header-actions .btn-sm span:not(.material-symbols-outlined) {
     display: inline !important;
+  }
+
+  .booked-weeks-wrap {
+    padding: 8px;
+    gap: 10px;
+  }
+
+  .booked-appt-item {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 8px 10px;
+  }
+
+  .booked-appt-title,
+  .booked-appt-meta {
+    word-break: break-word;
   }
 }
 
@@ -3378,8 +3443,14 @@ body.modal-open .week-timetable-wrapper {
   border-left-width: 4px;
   border-radius: 10px;
   background: var(--surface-soft);
-  color: var(--text);
+  color: #111827;
   cursor: pointer;
+}
+
+.booked-week-head,
+.booked-day-title {
+  cursor: pointer;
+  color: #111827;
 }
 
 .booked-appt-item.cancelled {
@@ -3390,7 +3461,7 @@ body.modal-open .week-timetable-wrapper {
 .booked-appt-time {
   font-weight: 700;
   font-size: 13px;
-  color: var(--primary);
+  color: #111827;
   white-space: nowrap;
 }
 
@@ -3402,12 +3473,22 @@ body.modal-open .week-timetable-wrapper {
 .booked-appt-title {
   font-weight: 600;
   font-size: 13.5px;
+  color: #111827;
 }
 
 .booked-appt-meta {
   font-size: 12px;
-  color: var(--muted);
+  color: #1f2937;
   margin-top: 2px;
+}
+
+:root[data-theme="dark"] .booked-week-head,
+:root[data-theme="dark"] .booked-day-title,
+:root[data-theme="dark"] .booked-appt-item,
+:root[data-theme="dark"] .booked-appt-time,
+:root[data-theme="dark"] .booked-appt-title,
+:root[data-theme="dark"] .booked-appt-meta {
+  color: #f3f4f6;
 }
 
 @media (max-width: 767px) {

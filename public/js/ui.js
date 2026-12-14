@@ -221,6 +221,7 @@ export function renderDayDetail({
   filterUid,
   showCancelled,
   onlyBookedDays = false,
+  onJumpToDate = null,
   onEdit,
   onCancel,
   onSlotClick
@@ -428,6 +429,7 @@ export function renderWeekTimetable({
   filterUid,
   showCancelled,
   onlyBookedDays = false,
+  onJumpToDate = null,
   onEdit,
   onCancel,
   onSlotClick
@@ -470,12 +472,17 @@ export function renderWeekTimetable({
     const wrap = document.createElement('div');
     wrap.className = 'booked-weeks-wrap';
 
-    for (const [, week] of weeksMap) {
+    for (const [wKey, week] of weeksMap) {
       const weekCard = document.createElement('section');
       weekCard.className = 'booked-week-group';
 
       const wHead = document.createElement('div');
       wHead.className = 'booked-week-head';
+      wHead.title = 'Bấm để chuyển tới tuần này';
+      wHead.addEventListener('click', () => {
+        const firstDate = week.days.keys().next().value || wKey;
+        if (onJumpToDate) onJumpToDate(firstDate);
+      });
       const wTitle = document.createElement('span');
       wTitle.textContent = `Tuần ${week.label}`;
       const wBadge = document.createElement('span');
@@ -490,6 +497,10 @@ export function renderWeekTimetable({
 
         const dTitle = document.createElement('div');
         dTitle.className = 'booked-day-title';
+        dTitle.title = 'Bấm để mở đúng ngày này trên lịch';
+        dTitle.addEventListener('click', () => {
+          if (onJumpToDate) onJumpToDate(dateStr);
+        });
         dTitle.textContent = formatFullDateVN(dateStr);
         const holidayName = getExactHolidayLabel(dateStr);
         if (holidayName) {
@@ -509,7 +520,10 @@ export function renderWeekTimetable({
           item.type = 'button';
           item.className = `booked-appt-item ${appt.status === 'cancelled' ? 'cancelled' : ''}`;
           item.style.borderLeftColor = color;
-          item.addEventListener('click', () => onEdit && onEdit(appt));
+          item.addEventListener('click', () => {
+            if (onJumpToDate) onJumpToDate(appt.date);
+            else if (onEdit) onEdit(appt);
+          });
 
           const timeEl = document.createElement('div');
           timeEl.className = 'booked-appt-time';

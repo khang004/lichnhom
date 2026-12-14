@@ -243,6 +243,20 @@ function refreshAllViews() {
       filterUid: state.filterUid,
       showCancelled: state.showCancelled,
       onlyBookedDays: state.onlyBookedDays,
+      onJumpToDate: (dateStr) => {
+        state.onlyBookedDays = false;
+        const onlyBookedInput = document.getElementById('toggle-only-booked');
+        if (onlyBookedInput) onlyBookedInput.checked = false;
+        state.selectedDate = dateStr;
+        const [y, m] = dateStr.split('-').map(Number);
+        if (y && m) {
+          state.viewYear = y;
+          state.viewMonth = m;
+        }
+        state.viewMode = 'week';
+        subscribeActiveRange();
+        refreshAllViews();
+      },
       onEdit: openEditAppointmentModal,
       onCancel: openCancelAppointmentModal,
       onSlotClick: (dateStr, hour) => {
