@@ -2375,6 +2375,109 @@ body.modal-open .week-timetable-wrapper {
   touch-action: pan-y pinch-zoom;
 }
 
+.day-cell.is-dimmed {
+  opacity: 0.35;
+}
+
+.booked-weeks-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px;
+}
+
+.booked-week-group {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.booked-week-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.booked-week-count {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #fff;
+}
+
+.booked-day-block {
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.booked-day-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 13.5px;
+  margin-bottom: 8px;
+  color: var(--text);
+}
+
+.booked-day-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.booked-appt-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.booked-appt-item.cancelled {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.booked-appt-time {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--primary);
+  white-space: nowrap;
+}
+
+.booked-appt-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.booked-appt-title {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.booked-appt-meta {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
 @media (max-width: 767px) {
   .app-header {
     padding: calc(8px + env(safe-area-inset-top)) 10px 8px;
@@ -2550,6 +2653,109 @@ body.modal-open .week-timetable-wrapper {
   max-width: 100%;
 }
 
+.day-cell.is-dimmed {
+  opacity: 0.35;
+}
+
+.booked-weeks-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px;
+}
+
+.booked-week-group {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.booked-week-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.booked-week-count {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #fff;
+}
+
+.booked-day-block {
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.booked-day-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 13.5px;
+  margin-bottom: 8px;
+  color: var(--text);
+}
+
+.booked-day-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.booked-appt-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.booked-appt-item.cancelled {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.booked-appt-time {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--primary);
+  white-space: nowrap;
+}
+
+.booked-appt-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.booked-appt-title {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.booked-appt-meta {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
 @media (max-width: 767px) {
   input,
   select,
@@ -2713,6 +2919,109 @@ body.modal-open .week-timetable-wrapper {
 
 :root[data-theme="dark"] .wt-day-head:hover:not(.today) {
   background: #263348;
+}
+
+.day-cell.is-dimmed {
+  opacity: 0.35;
+}
+
+.booked-weeks-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px;
+}
+
+.booked-week-group {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.booked-week-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.booked-week-count {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #fff;
+}
+
+.booked-day-block {
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.booked-day-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 13.5px;
+  margin-bottom: 8px;
+  color: var(--text);
+}
+
+.booked-day-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.booked-appt-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.booked-appt-item.cancelled {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.booked-appt-time {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--primary);
+  white-space: nowrap;
+}
+
+.booked-appt-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.booked-appt-title {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.booked-appt-meta {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
 }
 
 @media (max-width: 767px) {
@@ -2996,6 +3305,109 @@ body.modal-open .week-timetable-wrapper {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.day-cell.is-dimmed {
+  opacity: 0.35;
+}
+
+.booked-weeks-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px;
+}
+
+.booked-week-group {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.booked-week-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.booked-week-count {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #fff;
+}
+
+.booked-day-block {
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+}
+
+.booked-day-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 13.5px;
+  margin-bottom: 8px;
+  color: var(--text);
+}
+
+.booked-day-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.booked-appt-item {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.booked-appt-item.cancelled {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.booked-appt-time {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--primary);
+  white-space: nowrap;
+}
+
+.booked-appt-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.booked-appt-title {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.booked-appt-meta {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
 }
 
 @media (max-width: 767px) {

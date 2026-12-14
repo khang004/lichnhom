@@ -138,6 +138,7 @@ export function renderCalendar({
   appointments,
   usersMap,
   filterUid,
+  onlyBookedDays = false,
   onSelectDate
 }) {
   const monthLabel = document.getElementById('period-label');
@@ -184,6 +185,9 @@ export function renderCalendar({
     }
 
     const dayAppts = activeByDate.get(cell.dateStr) || [];
+    if (onlyBookedDays && dayAppts.length === 0) {
+      btn.classList.add('is-dimmed');
+    }
     if (dayAppts.length > 0) {
       const dots = document.createElement('div');
       dots.className = 'day-dots';
@@ -216,6 +220,7 @@ export function renderDayDetail({
   currentUser,
   filterUid,
   showCancelled,
+  onlyBookedDays = false,
   onEdit,
   onCancel,
   onSlotClick
@@ -422,6 +427,7 @@ export function renderWeekTimetable({
   currentUser,
   filterUid,
   showCancelled,
+  onlyBookedDays = false,
   onEdit,
   onCancel,
   onSlotClick
@@ -429,6 +435,111 @@ export function renderWeekTimetable({
   const container = document.getElementById('week-timetable');
   const periodLabel = document.getElementById('period-label');
   if (!container || !periodLabel) return;
+
+  if (onlyBookedDays) {
+    periodLabel.textContent = 'Tổng hợp các tuần có lịch';
+    container.innerHTML = '';
+    const filteredAll = appointments
+      .filter((a) => filterUid === 'ALL' || a.assigneeId === filterUid)
+      .filter((a) => showCancelled || a.status === 'active')
+      .slice()
+      .sort((a, b) => (a.date !== b.date ? a.date.localeCompare(b.date) : (a.startMin || 0) - (b.startMin || 0)));
+
+    if (filteredAll.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.style.padding = '36px 16px';
+      empty.textContent = 'Chưa có tuần nào có lịch.';
+      container.appendChild(empty);
+      return;
+    }
+
+    const weeksMap = new Map();
+    for (const appt of filteredAll) {
+      const wDays = getWeekDays(appt.date);
+      const wKey = wDays[0].dateStr;
+      if (!weeksMap.has(wKey)) {
+        weeksMap.set(wKey, { label: formatWeekRangeVN(wDays), days: new Map(), count: 0 });
+      }
+      const wObj = weeksMap.get(wKey);
+      wObj.count += 1;
+      if (!wObj.days.has(appt.date)) wObj.days.set(appt.date, []);
+      wObj.days.get(appt.date).push(appt);
+    }
+
+    const wrap = document.createElement('div');
+    wrap.className = 'booked-weeks-wrap';
+
+    for (const [, week] of weeksMap) {
+      const weekCard = document.createElement('section');
+      weekCard.className = 'booked-week-group';
+
+      const wHead = document.createElement('div');
+      wHead.className = 'booked-week-head';
+      const wTitle = document.createElement('span');
+      wTitle.textContent = `Tuần ${week.label}`;
+      const wBadge = document.createElement('span');
+      wBadge.className = 'booked-week-count';
+      wBadge.textContent = `${week.count} lịch`;
+      wHead.append(wTitle, wBadge);
+      weekCard.appendChild(wHead);
+
+      for (const [dateStr, dayAppts] of week.days) {
+        const dayBlock = document.createElement('div');
+        dayBlock.className = 'booked-day-block';
+
+        const dTitle = document.createElement('div');
+        dTitle.className = 'booked-day-title';
+        dTitle.textContent = formatFullDateVN(dateStr);
+        const holidayName = getExactHolidayLabel(dateStr);
+        if (holidayName) {
+          const hSpan = document.createElement('span');
+          hSpan.className = 'wt-holiday-pill';
+          hSpan.textContent = holidayName;
+          dTitle.appendChild(hSpan);
+        }
+        dayBlock.appendChild(dTitle);
+
+        const list = document.createElement('div');
+        list.className = 'booked-day-list';
+        for (const appt of dayAppts) {
+          const assignee = usersMap.get(appt.assigneeId);
+          const color = assignee?.color || '#be185d';
+          const item = document.createElement('button');
+          item.type = 'button';
+          item.className = `booked-appt-item ${appt.status === 'cancelled' ? 'cancelled' : ''}`;
+          item.style.borderLeftColor = color;
+          item.addEventListener('click', () => onEdit && onEdit(appt));
+
+          const timeEl = document.createElement('div');
+          timeEl.className = 'booked-appt-time';
+          timeEl.textContent = `${appt.startTime} – ${appt.endTime}`;
+
+          const mainEl = document.createElement('div');
+          mainEl.className = 'booked-appt-main';
+          const titleEl = document.createElement('div');
+          titleEl.className = 'booked-appt-title';
+          titleEl.textContent = `${appt.customerName || 'Khách'} · ${appt.service || ''}`;
+          const metaEl = document.createElement('div');
+          metaEl.className = 'booked-appt-meta';
+          metaEl.textContent = [appt.location, assignee?.name, appt.price ? formatVND(appt.price) : '']
+            .filter(Boolean)
+            .join(' · ');
+          mainEl.append(titleEl, metaEl);
+
+          item.append(timeEl, mainEl);
+          list.appendChild(item);
+        }
+        dayBlock.appendChild(list);
+        weekCard.appendChild(dayBlock);
+      }
+
+      wrap.appendChild(weekCard);
+    }
+
+    container.appendChild(wrap);
+    return;
+  }
 
   const weekDays = getWeekDays(anchorDate);
   periodLabel.textContent = formatWeekRangeVN(weekDays);
@@ -472,7 +583,26 @@ export function renderWeekTimetable({
     byDate.get(a.date).push(a);
   }
 
-  for (const day of weekDays) {
+  const visibleDays = onlyBookedDays
+    ? weekDays.filter((d) => (byDate.get(d.dateStr) || []).length > 0)
+    : weekDays;
+
+  if (onlyBookedDays && visibleDays.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.style.padding = '36px 16px';
+    empty.textContent = 'Tuần này chưa có ngày nào có lịch.';
+    container.appendChild(empty);
+    return;
+  }
+
+  const timeColWidth = typeof window !== 'undefined' && window.innerWidth <= 767 ? '58px' : '78px';
+  const customColsCss = onlyBookedDays ? `${timeColWidth} repeat(${visibleDays.length}, minmax(130px, 1fr))` : '';
+  if (customColsCss) {
+    header.style.gridTemplateColumns = customColsCss;
+  }
+
+  for (const day of visibleDays) {
     const holidayName = getExactHolidayLabel(day.dateStr);
     const dayActiveCount = (byDate.get(day.dateStr) || []).filter((a) => a.status === 'active').length;
 
@@ -520,6 +650,9 @@ export function renderWeekTimetable({
   const body = document.createElement('div');
   body.className = 'wt-body';
   body.style.height = `${totalHeight}px`;
+  if (customColsCss) {
+    body.style.gridTemplateColumns = customColsCss;
+  }
 
   const timeCol = document.createElement('div');
   timeCol.className = 'wt-time-col';
@@ -552,7 +685,7 @@ export function renderWeekTimetable({
   }
   body.appendChild(timeCol);
 
-  for (const day of weekDays) {
+  for (const day of visibleDays) {
     const holidayName = getExactHolidayLabel(day.dateStr);
     const col = document.createElement('div');
     col.className = `wt-day-col ${day.isToday ? 'today' : ''} ${holidayName ? 'holiday' : ''}`.trim();

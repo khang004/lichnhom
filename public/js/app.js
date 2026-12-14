@@ -138,6 +138,7 @@ const state = {
   statsYear: initialYM.year,
   filterUid: 'ALL',
   showCancelled: false,
+  onlyBookedDays: false,
   nextHintDate: null,
   knownApptIds: null,
   unsubUsers: null,
@@ -200,6 +201,24 @@ function getStatsRangeAndLabel() {
 function refreshAllViews() {
   if (!state.currentUser) return;
   renderHeaderUser(state.currentUser);
+  const hasGroup = Boolean(state.currentUser.groupId);
+  if (!hasGroup) {
+    state.onlyBookedDays = false;
+    state.showCancelled = false;
+  }
+  const onlyBookedEl = document.getElementById('toggle-only-booked');
+  const showCancelledEl = document.getElementById('toggle-show-cancelled');
+  if (onlyBookedEl) {
+    onlyBookedEl.checked = state.onlyBookedDays;
+    onlyBookedEl.disabled = !hasGroup;
+    onlyBookedEl.closest('.toggle-cancelled')?.classList.toggle('hidden', !hasGroup);
+  }
+  if (showCancelledEl) {
+    showCancelledEl.checked = state.showCancelled;
+    showCancelledEl.disabled = !hasGroup;
+    showCancelledEl.closest('.toggle-cancelled')?.classList.toggle('hidden', !hasGroup);
+  }
+
   const noGroupBanner = document.getElementById('no-group-banner');
   if (noGroupBanner) {
     noGroupBanner.classList.toggle('hidden', Boolean(state.currentUser.groupId));
@@ -223,6 +242,7 @@ function refreshAllViews() {
       currentUser: state.currentUser,
       filterUid: state.filterUid,
       showCancelled: state.showCancelled,
+      onlyBookedDays: state.onlyBookedDays,
       onEdit: openEditAppointmentModal,
       onCancel: openCancelAppointmentModal,
       onSlotClick: (dateStr, hour) => {
@@ -242,6 +262,7 @@ function refreshAllViews() {
       appointments: state.appointments,
       usersMap: state.usersMap,
       filterUid: state.filterUid,
+      onlyBookedDays: state.onlyBookedDays,
       onSelectDate: (dateStr) => {
         state.selectedDate = dateStr;
         const [y, m] = dateStr.split('-').map(Number);
@@ -394,7 +415,9 @@ function subscribeActiveRange(onReady = () => {}) {
   const range =
     state.viewMode === 'stats'
       ? getStatsRangeAndLabel()
-      : getGridDateRange(state.viewYear, state.viewMonth);
+      : state.onlyBookedDays
+        ? { startDate: '2020-01-01', endDate: '2099-12-31' }
+        : getGridDateRange(state.viewYear, state.viewMonth);
 
   if (!state.currentUser?.groupId) return;
   const subscribedGroup = state.currentUser.groupId;
@@ -1176,6 +1199,18 @@ function bindEvents() {
 
   document.getElementById('toggle-show-cancelled').addEventListener('change', (e) => {
     state.showCancelled = e.target.checked;
+    refreshAllViews();
+  });
+
+  document.getElementById('toggle-only-booked')?.addEventListener('change', (e) => {
+    if (!state.currentUser?.groupId) {
+      e.target.checked = false;
+      state.onlyBookedDays = false;
+      showToast('Vui lòng tạo nhóm hoặc tham gia nhóm trước khi lọc.', 'error');
+      return;
+    }
+    state.onlyBookedDays = e.target.checked;
+    subscribeActiveRange();
     refreshAllViews();
   });
 

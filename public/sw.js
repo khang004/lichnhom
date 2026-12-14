@@ -1,4 +1,4 @@
-const CACHE_NAME = 'makeup-calendar-v92';
+const CACHE_NAME = 'makeup-calendar-v94';
 const APP_SHELL = [
   './',
   './index.html',
