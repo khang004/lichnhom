@@ -15,9 +15,16 @@ let timelineStartHour = 4;
 let timelineEndHour = 23;
 const clusterIndexMap = new Map();
 let lastScrolledWeekKey = null;
+let pendingWeekScrollDate = null;
+let weekScrollFrame = null;
+let awaitingBookedWeek = null;
 
 export function resetWeekScroll() {
   lastScrolledWeekKey = null;
+  pendingWeekScrollDate = null;
+  awaitingBookedWeek = null;
+  if (weekScrollFrame !== null) cancelAnimationFrame(weekScrollFrame);
+  weekScrollFrame = null;
 }
 
 let toastTimer = null;
@@ -422,16 +429,30 @@ function hexToRgba(hex, alpha) {
 }
 
 export function scrollWeekToDate(dateStr) {
-  if (!dateStr) return;
-  requestAnimationFrame(() => {
-    const container = document.getElementById('week-timetable');
-    if (!container || container.scrollWidth <= container.clientWidth) return;
-    const targetHead = container.querySelector(`.wt-day-head[data-date="${dateStr}"]`);
-    const corner = container.querySelector('.wt-corner');
-    if (!targetHead) return;
-    const timeColWidth = corner ? corner.offsetWidth : 58;
-    const left = Math.max(0, targetHead.offsetLeft - timeColWidth);
-    container.scrollTo({ left, behavior: 'smooth' });
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr || '')) return;
+  pendingWeekScrollDate = dateStr;
+  awaitingBookedWeek = null;
+  if (weekScrollFrame !== null) cancelAnimationFrame(weekScrollFrame);
+  weekScrollFrame = requestAnimationFrame(() => {
+    weekScrollFrame = requestAnimationFrame(() => {
+      weekScrollFrame = null;
+      if (pendingWeekScrollDate !== dateStr) return;
+      const wrapper = document.getElementById('week-timetable-view');
+      const container = document.getElementById('week-timetable');
+      if (!wrapper || !container || wrapper.clientWidth === 0) return;
+      const targetHead = container.querySelector(`.wt-day-head[data-date="${dateStr}"]`);
+      const corner = container.querySelector('.wt-corner');
+      if (!targetHead) return;
+      const timeColWidth = corner?.offsetWidth || 58;
+      const position = wrapper.scrollLeft + targetHead.getBoundingClientRect().left
+        - wrapper.getBoundingClientRect().left - wrapper.clientLeft - timeColWidth;
+      const left = Math.min(Math.max(0, position), Math.max(0, wrapper.scrollWidth - wrapper.clientWidth));
+      const appointmentTop = Number(targetHead.dataset.scrollTop);
+      const top = targetHead.dataset.scrollTop !== undefined && Number.isFinite(appointmentTop) ? appointmentTop : wrapper.scrollTop;
+      wrapper.scrollTo({ left, top, behavior: 'instant' });
+      lastScrolledWeekKey = getWeekDays(dateStr)[0]?.dateStr || '';
+      pendingWeekScrollDate = null;
+    });
   });
 }
 
@@ -449,10 +470,15 @@ export function renderWeekTimetable({
   onSlotClick
 }) {
   const container = document.getElementById('week-timetable');
+  const wrapper = document.getElementById('week-timetable-view');
+  const previousScrollLeft = wrapper?.scrollLeft || 0;
   const periodLabel = document.getElementById('period-label');
   if (!container || !periodLabel) return;
+  container.dataset.layout = onlyBookedDays ? 'booked' : 'grid';
+  if (wrapper) wrapper.dataset.layout = container.dataset.layout;
 
   if (onlyBookedDays) {
+    if (wrapper) wrapper.scrollLeft = 0;
     periodLabel.textContent = 'Tổng hợp các tuần có lịch';
     container.innerHTML = '';
     const filteredAll = appointments
@@ -534,9 +560,9 @@ export function renderWeekTimetable({
           item.type = 'button';
           item.className = `booked-appt-item ${appt.status === 'cancelled' ? 'cancelled' : ''}`;
           item.style.borderLeftColor = color;
+          item.title = 'Xem chi tiết lịch hẹn';
           item.addEventListener('click', () => {
-            if (onJumpToDate) onJumpToDate(appt.date);
-            else if (onEdit) onEdit(appt);
+            openDetailModal(appt, usersMap, currentUser, onEdit, onCancel);
           });
 
           const timeEl = document.createElement('div');
@@ -547,15 +573,18 @@ export function renderWeekTimetable({
           mainEl.className = 'booked-appt-main';
           const titleEl = document.createElement('div');
           titleEl.className = 'booked-appt-title';
-          titleEl.textContent = `${appt.customerName || 'Khách'} · ${appt.service || ''}`;
+          titleEl.textContent = appt.customerName || 'Khách';
+          const serviceEl = document.createElement('div');
+          serviceEl.className = 'booked-appt-service';
+          serviceEl.textContent = appt.service || '';
           const metaEl = document.createElement('div');
           metaEl.className = 'booked-appt-meta';
           metaEl.textContent = [appt.location, assignee?.name, appt.price ? formatVND(appt.price) : '']
             .filter(Boolean)
             .join(' · ');
-          mainEl.append(titleEl, metaEl);
+          mainEl.append(titleEl, serviceEl, metaEl);
 
-          item.append(timeEl, mainEl);
+          item.append(timeEl, mainEl, createIcon('chevron_right', 'booked-appt-arrow'));
           list.appendChild(item);
         }
         dayBlock.appendChild(list);
@@ -637,6 +666,8 @@ export function renderWeekTimetable({
     const head = document.createElement('div');
     head.className = `wt-day-head ${day.isToday ? 'today' : ''} ${holidayName ? 'holiday' : ''}`.trim();
     head.dataset.date = day.dateStr;
+    const firstAppointment = (byDate.get(day.dateStr) || []).filter(a => a.status === 'active').sort((a, b) => a.startMin - b.startMin)[0];
+    if (firstAppointment) head.dataset.scrollTop = String(Math.max(0, firstAppointment.startMin - startOffsetMin - 20));
     head.title = `Bấm để đặt lịch ngày ${day.dayLabel}`;
     head.addEventListener('click', () => onSlotClick && onSlotClick(day.dateStr, 8));
 
@@ -865,14 +896,17 @@ export function renderWeekTimetable({
   updateCurrentTimeLine();
 
   const weekKey = weekDays[0]?.dateStr || '';
-  if (lastScrolledWeekKey !== weekKey && typeof window !== 'undefined' && window.innerWidth < 768) {
-    lastScrolledWeekKey = weekKey;
-    const wrapper = document.getElementById('week-timetable-view');
-    const todayHead = container.querySelector('.wt-day-head.today');
-    if (wrapper) {
-      const targetLeft = todayHead ? Math.max(0, todayHead.offsetLeft - 62) : 0;
-      wrapper.scrollTo({ left: targetLeft, behavior: 'auto' });
-    }
+  if (wrapper) wrapper.scrollLeft = previousScrollLeft;
+  const firstBooked = weekAppts.filter(a => a.status === 'active').sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin)[0];
+  if (awaitingBookedWeek === weekKey && firstBooked) {
+    scrollWeekToDate(firstBooked.date);
+    return;
+  }
+  if (pendingWeekScrollDate && weekDateSet.has(pendingWeekScrollDate)) {
+    scrollWeekToDate(pendingWeekScrollDate);
+  } else if (lastScrolledWeekKey !== weekKey || awaitingBookedWeek === weekKey) {
+    if (lastScrolledWeekKey !== weekKey || firstBooked) scrollWeekToDate(firstBooked?.date || anchorDate);
+    if (!firstBooked) awaitingBookedWeek = weekKey;
   }
 }
 
@@ -947,9 +981,9 @@ export function openDetailModal(appt, usersMap, currentUser, onEdit, onCancel, o
   const ownerColor = owner?.color || '#db2777';
   const ownerName = owner?.name || 'Thành viên';
   const isCancelled = appt.status === 'cancelled';
-  const canModify =
-    !isCancelled &&
-    (currentUser.role === 'leader' || appt.assigneeId === currentUser.uid);
+  const canManage = currentUser?.role === 'leader' && currentUser.groupId === appt.groupId;
+  const canModify = !isCancelled && currentUser?.groupId === appt.groupId
+    && (canManage || appt.assigneeId === currentUser.uid);
 
   const session = getSessionLabel(appt.startMin || 0);
 
@@ -1046,6 +1080,17 @@ export function openDetailModal(appt, usersMap, currentUser, onEdit, onCancel, o
     });
 
     actions.append(editBtn, cancelBtn);
+  }
+
+  if (canManage) {
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'btn btn-danger';
+    deleteBtn.textContent = 'Xóa lịch';
+    deleteBtn.addEventListener('click', () => {
+      document.dispatchEvent(new CustomEvent('delete-appointment', { detail: appt }));
+    });
+    actions.appendChild(deleteBtn);
   }
 
   openModal('detail-modal');

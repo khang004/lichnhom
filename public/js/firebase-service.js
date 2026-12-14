@@ -305,8 +305,13 @@ export function subscribeAppointmentsRange(groupId, startDate, endDate, callback
   );
 }
 
-export async function findNextActiveAppointmentDate(groupId, afterDate) {
+export async function findNextActiveAppointmentDate(groupId, afterDate, filterUid = 'ALL') {
   const q = query(collection(db, 'appointments'), where('groupId', '==', groupId), where('status', '==', 'active'), where('date', '>', afterDate), orderBy('date'), limit(1));
+  if (filterUid !== 'ALL') {
+    const filtered = query(collection(db, 'appointments'), where('groupId', '==', groupId), where('date', '>', afterDate), orderBy('date'));
+    const snap = await getDocs(filtered);
+    return snap.docs.find(doc => doc.data().status === 'active' && doc.data().assigneeId === filterUid)?.data().date || null;
+  }
   const snap = await getDocs(q);
   return snap.docs[0]?.data().date || null;
 }
@@ -436,11 +441,8 @@ export async function updateAppointment(apptId, input, currentUser) {
     if (existing.status !== 'active') {
       throw new Error('Không thể sửa lịch đã huỷ.');
     }
-    if (currentUser.role !== 'leader' && existing.assigneeId !== currentUser.uid) {
-      throw new Error('Bạn không có quyền sửa lịch của người khác.');
-    }
-    if (currentUser.role !== 'leader' && input.assigneeId !== currentUser.uid) {
-      throw new Error('Thành viên không thể chuyển lịch sang người khác.');
+    if (currentUser.role !== 'leader' && (existing.assigneeId !== currentUser.uid || input.assigneeId !== currentUser.uid)) {
+      throw new Error('Thành viên chỉ được sửa lịch của chính mình.');
     }
 
     const oldLockId = lockKey(currentUser.groupId, existing.assigneeId, existing.date);
@@ -507,7 +509,7 @@ export async function cancelAppointment(apptId, reason, currentUser) {
       throw new Error('Lịch này đã được huỷ trước đó.');
     }
     if (currentUser.role !== 'leader' && existing.assigneeId !== currentUser.uid) {
-      throw new Error('Bạn không có quyền huỷ lịch của người khác.');
+      throw new Error('Thành viên chỉ được hủy lịch của chính mình.');
     }
 
     const lockRef = doc(db, 'dayLocks', lockKey(currentUser.groupId, existing.assigneeId, existing.date));
@@ -524,6 +526,28 @@ export async function cancelAppointment(apptId, reason, currentUser) {
       cancelledAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     });
+  });
+}
+
+export async function deleteAppointment(apptId, currentUser) {
+  if (currentUser?.role !== 'leader') throw new Error('Chỉ trưởng nhóm mới được xóa lịch.');
+  const apptRef = doc(db, 'appointments', apptId);
+  const before = await getDoc(apptRef);
+  if (!before.exists() || before.data().groupId !== currentUser.groupId) throw new Error('Lịch không thuộc nhóm hiện tại.');
+  const previous = before.data();
+  const legacy = await legacySlots(previous.assigneeId, previous.date, currentUser.groupId);
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(apptRef);
+    if (!snap.exists()) throw new Error('Lịch hẹn không tồn tại.');
+    const existing = snap.data();
+    if (existing.groupId !== currentUser.groupId) throw new Error('Lịch không thuộc nhóm hiện tại.');
+    if (existing.assigneeId !== previous.assigneeId || existing.date !== previous.date) throw new Error('Lịch vừa được thay đổi. Vui lòng mở lại.');
+    const lockRef = doc(db, 'dayLocks', lockKey(currentUser.groupId, existing.assigneeId, existing.date));
+    const lockSnap = await tx.get(lockRef);
+    const slots = lockSnap.exists() ? { ...(lockSnap.data().slots || {}) } : { ...legacy };
+    delete slots[apptId];
+    tx.set(lockRef, lockPayload(currentUser.groupId, existing.assigneeId, existing.date, slots, apptId));
+    tx.delete(apptRef);
   });
 }
 

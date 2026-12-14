@@ -134,9 +134,10 @@ service cloud.firestore {
             && reserved(request.resource.data, id)
             && (lockId(request.resource.data) == lockId(resource.data) || released(resource.data, id)))
         );
-      allow delete: if leader() && me().groupId == code;
+      allow delete: if leader() && resource.data.groupId == me().groupId
+        && released(resource.data, id);
     }
-    // Every slot is checked, in time order, including writes made directly via REST.
+
     function validSlotValue(slot, previousEnd) {
       return slot.keys().hasOnly(['startMin','endMin'])
         && slot.startMin is int && slot.endMin is int
@@ -155,6 +156,15 @@ service cloud.firestore {
           ? get(/databases/$(database)/documents/dayLocks/$(oldKey)).data.slots : {});
     }
     function changedSlotMatches(d) {
+      return existsAfter(/databases/$(database)/documents/appointments/$(d.appointmentId))
+        ? existingSlotMatches(d)
+        : (leader()
+          && get(/databases/$(database)/documents/appointments/$(d.appointmentId)).data.groupId == d.groupId
+          && get(/databases/$(database)/documents/appointments/$(d.appointmentId)).data.assigneeId == d.assigneeId
+          && get(/databases/$(database)/documents/appointments/$(d.appointmentId)).data.date == d.date
+          && !(d.appointmentId in d.slots));
+    }
+    function existingSlotMatches(d) {
       let a = getAfter(/databases/$(database)/documents/appointments/$(d.appointmentId)).data;
       return a.groupId == d.groupId && (leader() || a.assigneeId == request.auth.uid)
         && (a.status == 'active' && a.assigneeId == d.assigneeId && a.date == d.date
@@ -180,7 +190,7 @@ service cloud.firestore {
           || (request.resource.data.slots.size() > 16
             && previousSlots(request.resource.data).size() > request.resource.data.slots.size()
             && !(request.resource.data.appointmentId in request.resource.data.slots)));
-      allow delete: if leader() && me().groupId == code;
+      allow delete: if false;
     }
     function ordered(d) {
       return true

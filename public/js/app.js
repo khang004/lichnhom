@@ -2,6 +2,7 @@ import {
   assignGroupToCurrentUser,
   cancelAppointment,
   createAppointment,
+  deleteAppointment,
   createTeamMember,
   findNextActiveAppointmentDate,
   initFirebase,
@@ -162,6 +163,7 @@ function showScreen(screen) {
 }
 
 function clearSubscriptions() {
+  stopWeekHintSubscription();
   activeRangeVersion++;
   if (state.unsubUsers) {
     state.unsubUsers();
@@ -244,21 +246,7 @@ function refreshAllViews() {
       filterUid: state.filterUid,
       showCancelled: state.showCancelled,
       onlyBookedDays: state.onlyBookedDays,
-      onJumpToDate: (dateStr) => {
-        state.onlyBookedDays = false;
-        const onlyBookedInput = document.getElementById('toggle-only-booked');
-        if (onlyBookedInput) onlyBookedInput.checked = false;
-        state.selectedDate = dateStr;
-        const [y, m] = dateStr.split('-').map(Number);
-        if (y && m) {
-          state.viewYear = y;
-          state.viewMonth = m;
-        }
-        state.viewMode = 'week';
-        subscribeActiveRange();
-        refreshAllViews();
-        scrollWeekToDate(dateStr);
-      },
+      onJumpToDate: openWeekAtDate,
       onEdit: openEditAppointmentModal,
       onCancel: openCancelAppointmentModal,
       onSlotClick: (dateStr, hour) => {
@@ -269,6 +257,7 @@ function refreshAllViews() {
     updateWeekEmptyHint();
     syncHolidayForDates([state.selectedDate, ...getWeekDays(state.selectedDate).map((d) => d.dateStr)]);
   } else if (isMonth) {
+    stopWeekHintSubscription();
     hideWeekHint();
     syncHolidayForDates([state.selectedDate]);
     renderCalendar({
@@ -279,22 +268,11 @@ function refreshAllViews() {
       usersMap: state.usersMap,
       filterUid: state.filterUid,
       onlyBookedDays: state.onlyBookedDays,
-      onSelectDate: (dateStr) => {
-        state.selectedDate = dateStr;
-        const [y, m] = dateStr.split('-').map(Number);
-        if (y !== state.viewYear || m !== state.viewMonth) {
-          state.viewYear = y;
-          state.viewMonth = m;
-          subscribeActiveRange();
-        }
-
-        state.viewMode = 'week';
-        refreshAllViews();
-        scrollWeekToDate(dateStr);
-      }
+      onSelectDate: openWeekAtDate
     });
   } else {
     hideWeekHint();
+    stopWeekHintSubscription();
     syncHolidayForDates([getTodayVN()]);
     const { label } = getStatsRangeAndLabel();
     document.getElementById('btn-stats-day').classList.toggle('active', state.statsPeriod === 'day');
@@ -319,13 +297,41 @@ function refreshAllViews() {
   }
 }
 
+function openWeekAtDate(dateStr) {
+  state.selectedDate = dateStr;
+  state.onlyBookedDays = false;
+  state.viewMode = 'week';
+  const [year, month] = dateStr.split('-').map(Number);
+  state.viewYear = year;
+  state.viewMonth = month;
+  const onlyBookedInput = document.getElementById('toggle-only-booked');
+  if (onlyBookedInput) onlyBookedInput.checked = false;
+  subscribeActiveRange();
+  refreshAllViews();
+  scrollWeekToDate(dateStr);
+}
+
 function hideWeekHint() {
   state.nextHintDate = null;
   document.getElementById('week-hint-banner').classList.add('hidden');
   document.getElementById('btn-next-period').classList.remove('has-hint');
 }
 
+let weekHintSubscription = null;
+let weekHintKey = '';
+let weekHintAppointments = null;
+let weekHintVersion = 0;
+
+function stopWeekHintSubscription() {
+  weekHintSubscription?.();
+  weekHintSubscription = null;
+  weekHintKey = '';
+  weekHintAppointments = null;
+  weekHintVersion++;
+}
+
 async function updateWeekEmptyHint() {
+  const version = ++weekHintVersion;
   const banner = document.getElementById('week-hint-banner');
   const nextBtn = document.getElementById('btn-next-period');
   const hintGroup = state.currentUser?.groupId;
@@ -333,9 +339,41 @@ async function updateWeekEmptyHint() {
   const weekDays = getWeekDays(state.selectedDate);
   const weekStart = weekDays[0].dateStr;
   const weekEnd = weekDays[6].dateStr;
+  if (!hintGroup || state.viewMode !== 'week' || state.onlyBookedDays) {
+    stopWeekHintSubscription();
+    hideWeekHint();
+    return;
+  }
+  const key = state.currentUser.uid + ':' + hintGroup + ':' + weekEnd;
+  if (weekHintKey !== key) {
+    weekHintSubscription?.();
+    weekHintKey = key;
+    weekHintAppointments = null;
+    hideWeekHint();
+    weekHintSubscription = subscribeAppointmentsRange(hintGroup, addDays(weekEnd, 1), addDays(weekEnd, 7), (list) => {
+      if (weekHintKey !== key) return;
+      weekHintAppointments = list;
+      updateWeekEmptyHint();
+    }, (error) => {
+      if (weekHintKey !== key) return;
+      hideWeekHint();
+      console.warn('Không tải được lịch tuần kế tiếp:', error);
+    });
+    return;
+  }
+  if (weekHintAppointments === null) return;
+  const matchesFilter = a => a.status === 'active' && (state.filterUid === 'ALL' || a.assigneeId === state.filterUid);
+  const nextWeek = weekHintAppointments.filter(matchesFilter).sort((a, b) => a.date.localeCompare(b.date) || a.startMin - b.startMin);
+  if (nextWeek.length) {
+    state.nextHintDate = nextWeek[0].date;
+    banner.textContent = `Tuần tiếp theo có ${nextWeek.length} lịch · Bấm để xem →`;
+    banner.classList.remove('hidden');
+    nextBtn.classList.add('has-hint');
+    return;
+  }
 
   const hasThisWeek = state.appointments.some(
-    (a) => a.status === 'active' && a.date >= weekStart && a.date <= weekEnd
+    (a) => matchesFilter(a) && a.date >= weekStart && a.date <= weekEnd
   );
   if (hasThisWeek) {
     hideWeekHint();
@@ -343,17 +381,17 @@ async function updateWeekEmptyHint() {
   }
 
   let nextDate =
-    state.appointments.find((a) => a.status === 'active' && a.date > weekEnd)?.date || null;
+    state.appointments.filter(a => matchesFilter(a) && a.date > weekEnd).sort((a, b) => a.date.localeCompare(b.date))[0]?.date || null;
 
   if (!nextDate && state.currentUser?.groupId) {
     try {
-      nextDate = await findNextActiveAppointmentDate(state.currentUser.groupId, weekEnd);
+      nextDate = await findNextActiveAppointmentDate(state.currentUser.groupId, weekEnd, state.filterUid);
     } catch (_) {
       nextDate = null;
     }
   }
 
-  if (state.currentUser?.groupId !== hintGroup || state.selectedDate !== hintDate || state.viewMode !== 'week') return;
+  if (version !== weekHintVersion || state.currentUser?.groupId !== hintGroup || state.selectedDate !== hintDate || state.viewMode !== 'week' || state.onlyBookedDays) return;
   if (!nextDate) {
     hideWeekHint();
     return;
@@ -554,6 +592,11 @@ function openNewAppointmentModal(presetDate = null, presetHour = null) {
 }
 
 function openEditAppointmentModal(appt) {
+  if (!state.currentUser || appt.groupId !== state.currentUser.groupId
+    || (state.currentUser.role !== 'leader' && appt.assigneeId !== state.currentUser.uid)) {
+    showToast('Bạn chỉ được sửa lịch của chính mình.', 'error');
+    return;
+  }
   document.getElementById('appt-modal-title').textContent = 'Chỉnh sửa lịch hẹn';
   document.getElementById('appt-id').value = appt.id;
   document.getElementById('appt-customer-name').value = appt.customerName || '';
@@ -574,6 +617,11 @@ function openEditAppointmentModal(appt) {
 }
 
 function openCancelAppointmentModal(appt) {
+  if (!state.currentUser || appt.groupId !== state.currentUser.groupId
+    || (state.currentUser.role !== 'leader' && appt.assigneeId !== state.currentUser.uid)) {
+    showToast('Bạn chỉ được hủy lịch của chính mình.', 'error');
+    return;
+  }
   const owner = state.usersMap.get(appt.assigneeId);
   document.getElementById('cancel-appt-id').value = appt.id;
   document.getElementById('cancel-reason').value = '';
@@ -1088,7 +1136,6 @@ function bindEvents() {
         subscribeActiveRange();
       }
       refreshAllViews();
-      scrollWeekToDate(state.selectedDate);
     });
   });
 
@@ -1116,7 +1163,6 @@ function bindEvents() {
         subscribeActiveRange();
       }
       refreshAllViews();
-      scrollWeekToDate(state.selectedDate);
     });
   });
 
@@ -1204,17 +1250,10 @@ function bindEvents() {
   document.getElementById('stats-year-input').addEventListener('input', onStatsYearChange);
 
   document.getElementById('week-hint-banner').addEventListener('click', () => {
-    if (!state.nextHintDate) return;
+    const nextDate = state.nextHintDate;
+    if (!nextDate) return;
     runConnectedTransition('next', () => {
-      state.selectedDate = state.nextHintDate;
-      const [y, m] = state.selectedDate.split('-').map(Number);
-      if (y !== state.viewYear || m !== state.viewMonth) {
-        state.viewYear = y;
-        state.viewMonth = m;
-        subscribeActiveRange();
-      }
-      refreshAllViews();
-      scrollWeekToDate(state.selectedDate);
+      openWeekAtDate(nextDate);
     });
   });
 
@@ -1515,6 +1554,25 @@ function bindEvents() {
       openModal('confirm-modal');
     });
   }
+
+  let deletingAppointment = false;
+  document.addEventListener('delete-appointment', async (event) => {
+    const appt = event.detail;
+    const user = state.currentUser;
+    if (deletingAppointment || user?.role !== 'leader' || appt?.groupId !== user.groupId) return;
+    deletingAppointment = true;
+    closeModal('detail-modal');
+    try {
+      const ok = await askConfirm('Xóa lịch hẹn', `Xóa vĩnh viễn lịch của ${appt.customerName} ngày ${appt.date} (${appt.startTime}–${appt.endTime})? Thao tác này không thể khôi phục.`, 'Xóa lịch');
+      if (!ok || state.currentUser?.uid !== user.uid || state.currentUser?.groupId !== user.groupId) return;
+      await deleteAppointment(appt.id, state.currentUser);
+      showToast('Đã xóa lịch và giải phóng khung giờ.', 'success');
+    } catch (error) {
+      showToast(error.message || 'Không thể xóa lịch.', 'error');
+    } finally {
+      deletingAppointment = false;
+    }
+  });
 
   async function handleRemoveMember(member) {
     if (!member?.uid) return;
