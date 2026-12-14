@@ -1,4 +1,4 @@
-const CACHE_NAME = 'makeup-calendar-v104';
+const CACHE_NAME = 'makeup-calendar-v111';
 const APP_SHELL = [
   './',
   './index.html',
@@ -13,6 +13,7 @@ const APP_SHELL = [
   './js/holidays.js',
   './js/firebase-service.js',
   './js/push-config.js',
+  './js/share-card.js',
   './icons/favicon.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',

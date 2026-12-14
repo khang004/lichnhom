@@ -2950,6 +2950,22 @@ body.modal-open .week-timetable-wrapper {
   .booked-appt-meta {
     word-break: break-word;
   }
+
+  .share-preview-box {
+    padding: 6px;
+  }
+
+  .share-preview-canvas {
+    max-height: 38vh;
+  }
+
+  #share-image-modal .modal-actions {
+    flex-wrap: wrap;
+  }
+
+  #share-image-modal .modal-actions .btn {
+    flex: 1 1 auto;
+  }
 }
 
 @keyframes slide-in-from-right {
@@ -3315,6 +3331,40 @@ body.modal-open .week-timetable-wrapper {
 :root[data-theme="dark"] .booked-appt-title,
 :root[data-theme="dark"] .booked-appt-meta {
   color: #f3f4f6;
+}
+
+.share-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.share-controls-row .btn-sm {
+  flex: 1 1 auto;
+  justify-content: center;
+  min-height: 36px;
+}
+
+.share-preview-box {
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 8px;
+  overflow: hidden;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.share-preview-canvas {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 44vh;
+  display: block;
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
 }
 
 @media (max-width: 767px) {

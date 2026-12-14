@@ -27,6 +27,7 @@ const SAVED_LOGIN_KEY = 'makeup_saved_login';
 const THEME_PREF_KEY = 'makeup_theme';
 const NOTIFIED_UPCOMING_KEY = 'makeup_notified_upcoming';
 import { clearHolidayDecorations, initHolidayDecorations, syncHolidayForDates } from './holidays.js';
+import { drawScheduleShareCard } from './share-card.js';
 import { isPushConfigured, PUSH_CONFIG } from './push-config.js';
 import { initMobileInputs } from './mobile-inputs.js';
 import { registerAppUpdates } from './app-update.js';
@@ -218,6 +219,7 @@ function refreshAllViews() {
     showCancelledEl.disabled = !hasGroup;
     showCancelledEl.closest('.toggle-cancelled')?.classList.toggle('hidden', !hasGroup);
   }
+  document.getElementById('btn-share-schedule-img')?.classList.toggle('hidden', !hasGroup);
 
   const noGroupBanner = document.getElementById('no-group-banner');
   if (noGroupBanner) {
@@ -1205,6 +1207,154 @@ function bindEvents() {
     document.getElementById('stats-year-input').value = String(state.statsYear);
     subscribeActiveRange();
     refreshAllViews();
+  });
+
+  // Xuất ảnh lịch tuần / ngày đẹp để chia sẻ (ẩn giá & SĐT)
+  let shareCardMode = 'week';
+  let shareCardTheme = 'bloc';
+  let shareHideCustomer = true;
+  let shareDayDate = state.selectedDate;
+
+  const renderShareDayChips = () => {
+    const daysRow = document.getElementById('share-days-row');
+    if (!daysRow) return;
+    daysRow.classList.toggle('hidden', shareCardMode !== 'day');
+    if (shareCardMode !== 'day') return;
+    const wDays = getWeekDays(shareDayDate || state.selectedDate);
+    daysRow.innerHTML = '';
+    for (const d of wDays) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `btn btn-outline btn-sm ${d.dateStr === shareDayDate ? 'active' : ''}`;
+      if (d.dateStr === shareDayDate) {
+        btn.style.borderColor = 'var(--primary)';
+        btn.style.color = 'var(--primary)';
+      }
+      btn.textContent = `${d.weekdayShort} ${Number(d.dateStr.split('-')[2])}`;
+      btn.addEventListener('click', () => {
+        shareDayDate = d.dateStr;
+        renderSharePreview();
+      });
+      daysRow.appendChild(btn);
+    }
+  };
+
+  const renderSharePreview = () => {
+    const canvas = document.getElementById('share-schedule-canvas');
+    document.getElementById('btn-share-mode-week')?.classList.toggle('active', shareCardMode === 'week');
+    document.getElementById('btn-share-mode-day')?.classList.toggle('active', shareCardMode === 'day');
+    document.querySelectorAll('.share-theme-btn').forEach((btn) => {
+      const active = btn.dataset.shareTheme === shareCardTheme;
+      btn.classList.toggle('active', active);
+      btn.style.borderColor = active ? 'var(--primary)' : '';
+      btn.style.color = active ? 'var(--primary)' : '';
+    });
+    document.querySelectorAll('.share-priv-btn').forEach((btn) => {
+      const active = (btn.dataset.sharePriv === 'hide') === shareHideCustomer;
+      btn.classList.toggle('active', active);
+      btn.style.borderColor = active ? 'var(--primary)' : '';
+      btn.style.color = active ? 'var(--primary)' : '';
+    });
+    renderShareDayChips();
+    drawScheduleShareCard(canvas, {
+      mode: shareCardMode,
+      selectedDate: shareDayDate || state.selectedDate,
+      theme: shareCardTheme,
+      hideCustomerName: shareHideCustomer,
+      appointments: state.appointments,
+      filterUid: state.filterUid
+    });
+  };
+
+  document.getElementById('btn-share-schedule-img')?.addEventListener('click', () => {
+    if (!state.currentUser?.groupId) {
+      showToast('Vui lòng tham gia nhóm trước khi xuất ảnh lịch.', 'error');
+      return;
+    }
+    shareCardMode = 'week';
+    shareDayDate = state.selectedDate;
+    renderSharePreview();
+    const nativeBtn = document.getElementById('btn-share-native');
+    if (nativeBtn) {
+      nativeBtn.classList.toggle('hidden', typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function');
+    }
+    openModal('share-image-modal');
+  });
+
+  document.getElementById('btn-share-mode-week')?.addEventListener('click', () => {
+    shareCardMode = 'week';
+    renderSharePreview();
+  });
+
+  document.getElementById('btn-share-mode-day')?.addEventListener('click', () => {
+    shareCardMode = 'day';
+    const baseDate = shareDayDate || state.selectedDate;
+    const weekDates = getWeekDays(baseDate).map((d) => d.dateStr);
+    const hasActiveOn = (dStr) =>
+      state.appointments.some(
+        (a) =>
+          a.status === 'active' &&
+          a.date === dStr &&
+          (state.filterUid === 'ALL' || a.assigneeId === state.filterUid)
+      );
+    if (!hasActiveOn(baseDate)) {
+      const firstBooked = weekDates.find(hasActiveOn);
+      if (firstBooked) shareDayDate = firstBooked;
+      else shareDayDate = baseDate;
+    } else {
+      shareDayDate = baseDate;
+    }
+    renderSharePreview();
+  });
+
+  document.querySelectorAll('.share-theme-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      shareCardTheme = btn.dataset.shareTheme || 'bloc';
+      renderSharePreview();
+    });
+  });
+
+  document.querySelectorAll('.share-priv-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      shareHideCustomer = btn.dataset.sharePriv !== 'show';
+      renderSharePreview();
+    });
+  });
+
+  document.getElementById('btn-share-download')?.addEventListener('click', () => {
+    const canvas = document.getElementById('share-schedule-canvas');
+    if (!canvas) return;
+    canvas.toBlob((blob) => {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `lich-${shareCardMode}-${state.selectedDate}.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('Đã tải ảnh lịch về máy!', 'success');
+    }, 'image/png');
+  });
+
+  document.getElementById('btn-share-native')?.addEventListener('click', () => {
+    const canvas = document.getElementById('share-schedule-canvas');
+    if (!canvas) return;
+    canvas.toBlob(async (blob) => {
+      if (!blob) return;
+      const file = new File([blob], `lich-${shareCardMode}-${state.selectedDate}.png`, { type: 'image/png' });
+      try {
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          await navigator.share({
+            files: [file],
+            title: state.currentUser?.groupName || 'Lịch Nhóm'
+          });
+          return;
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+      }
+      document.getElementById('btn-share-download')?.click();
+    }, 'image/png');
   });
 
   document.getElementById('btn-stats-day').addEventListener('click', () => {

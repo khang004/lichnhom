@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#be185d" />
-  <meta name="app-version" content="makeup-calendar-v104" />
+  <meta name="app-version" content="makeup-calendar-v111" />
   <meta name="description" content="Ứng dụng đặt và quản lý lịch làm việc theo thời gian thực cho nhóm" />
   <meta property="og:title" content="Lịch Nhóm" />
   <meta property="og:description" content="Ứng dụng đặt và quản lý lịch làm việc theo thời gian thực cho nhóm" />
@@ -229,6 +229,10 @@
             <input id="toggle-only-booked" type="checkbox" />
             <span>Chỉ ngày có lịch</span>
           </label>
+          <button id="btn-share-schedule-img" type="button" class="btn btn-outline btn-sm hidden" title="Tạo ảnh lịch đẹp để chia sẻ">
+            <span class="material-symbols-outlined ms-sm">image</span>
+            <span>Xuất ảnh</span>
+          </button>
           <button id="btn-add-appt" type="button" class="btn btn-primary btn-sm">
             <span class="material-symbols-outlined">add</span>
             <span>Đặt lịch</span>
@@ -565,6 +569,39 @@
       <div class="modal-actions">
         <button type="button" class="btn btn-outline" data-close-modal="install-modal">Đóng</button>
         <button id="btn-install-prompt" type="button" class="btn btn-primary hidden">Cài đặt ngay</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="share-image-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="share-image-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3 id="share-image-modal-title">Xuất ảnh lịch chia sẻ</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="share-image-modal" aria-label="Đóng">✕</button>
+      </div>
+      <div class="detail-body">
+        <div class="view-switch" role="group" aria-label="Phạm vi ảnh lịch" style="margin-bottom:8px;">
+          <button id="btn-share-mode-week" type="button" class="view-switch-btn active">Lịch tuần</button>
+          <button id="btn-share-mode-day" type="button" class="view-switch-btn">Lịch ngày</button>
+        </div>
+        <div id="share-days-row" class="share-controls-row hidden"></div>
+        <div class="share-controls-row" id="share-theme-row">
+          <button type="button" class="btn btn-outline btn-sm share-theme-btn active" data-share-theme="bloc">Lịch bloc</button>
+          <button type="button" class="btn btn-outline btn-sm share-theme-btn" data-share-theme="night">Đêm</button>
+          <button type="button" class="btn btn-outline btn-sm share-theme-btn" data-share-theme="lotus">Sen</button>
+        </div>
+        <div class="share-controls-row" id="share-priv-row">
+          <button type="button" class="btn btn-outline btn-sm share-priv-btn active" data-share-priv="hide">Ẩn tên khách</button>
+          <button type="button" class="btn btn-outline btn-sm share-priv-btn" data-share-priv="show">Hiện tên khách</button>
+        </div>
+        <div class="share-preview-box">
+          <canvas id="share-schedule-canvas" class="share-preview-canvas"></canvas>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-outline" data-close-modal="share-image-modal">Đóng</button>
+        <button id="btn-share-native" type="button" class="btn btn-outline hidden">Chia sẻ</button>
+        <button id="btn-share-download" type="button" class="btn btn-primary">Tải ảnh PNG</button>
       </div>
     </div>
   </div>
