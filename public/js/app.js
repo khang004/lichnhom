@@ -116,6 +116,7 @@ import {
   renderTeamMembersList,
   renderWeekTimetable,
   resetWeekScroll,
+  scrollWeekToDate,
   showToast,
   updateCurrentTimeLine
 } from './ui.js';
@@ -256,6 +257,7 @@ function refreshAllViews() {
         state.viewMode = 'week';
         subscribeActiveRange();
         refreshAllViews();
+        scrollWeekToDate(dateStr);
       },
       onEdit: openEditAppointmentModal,
       onCancel: openCancelAppointmentModal,
@@ -288,6 +290,7 @@ function refreshAllViews() {
 
         state.viewMode = 'week';
         refreshAllViews();
+        scrollWeekToDate(dateStr);
       }
     });
   } else {
@@ -1085,6 +1088,7 @@ function bindEvents() {
         subscribeActiveRange();
       }
       refreshAllViews();
+      scrollWeekToDate(state.selectedDate);
     });
   });
 
@@ -1112,6 +1116,7 @@ function bindEvents() {
         subscribeActiveRange();
       }
       refreshAllViews();
+      scrollWeekToDate(state.selectedDate);
     });
   });
 
@@ -1132,6 +1137,7 @@ function bindEvents() {
       resetWeekScroll();
       subscribeActiveRange();
       refreshAllViews();
+      scrollWeekToDate(state.selectedDate);
     });
   });
 
@@ -1208,6 +1214,7 @@ function bindEvents() {
         subscribeActiveRange();
       }
       refreshAllViews();
+      scrollWeekToDate(state.selectedDate);
     });
   });
 

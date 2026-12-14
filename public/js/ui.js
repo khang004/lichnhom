@@ -421,6 +421,20 @@ function hexToRgba(hex, alpha) {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+export function scrollWeekToDate(dateStr) {
+  if (!dateStr) return;
+  requestAnimationFrame(() => {
+    const container = document.getElementById('week-timetable');
+    if (!container || container.scrollWidth <= container.clientWidth) return;
+    const targetHead = container.querySelector(`.wt-day-head[data-date="${dateStr}"]`);
+    const corner = container.querySelector('.wt-corner');
+    if (!targetHead) return;
+    const timeColWidth = corner ? corner.offsetWidth : 58;
+    const left = Math.max(0, targetHead.offsetLeft - timeColWidth);
+    container.scrollTo({ left, behavior: 'smooth' });
+  });
+}
+
 export function renderWeekTimetable({
   anchorDate,
   appointments,
@@ -622,6 +636,7 @@ export function renderWeekTimetable({
 
     const head = document.createElement('div');
     head.className = `wt-day-head ${day.isToday ? 'today' : ''} ${holidayName ? 'holiday' : ''}`.trim();
+    head.dataset.date = day.dateStr;
     head.title = `Bấm để đặt lịch ngày ${day.dayLabel}`;
     head.addEventListener('click', () => onSlotClick && onSlotClick(day.dateStr, 8));
 
