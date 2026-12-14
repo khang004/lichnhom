@@ -1,10 +1,11 @@
-const CACHE_NAME = 'makeup-calendar-v102';
+const CACHE_NAME = 'makeup-calendar-v104';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.json',
   './css/styles.css',
   './js/app.js',
+  './js/app-update.js',
   './js/mobile-inputs.js',
   './js/ui.js',
   './js/timezone.js',
@@ -20,22 +21,28 @@ const APP_SHELL = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL))
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL.map(url => new Request(url, { cache: 'reload' }))))
   );
   self.skipWaiting();
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'GET_APP_VERSION') {
+    event.ports[0]?.postMessage({ version: CACHE_NAME });
+  }
+});
+
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
+    caches.keys().then(async (keys) => {
+      await Promise.all(
         keys
           .filter((key) => key.startsWith('makeup-calendar-') && key !== CACHE_NAME)
           .map((key) => caches.delete(key))
-      )
-    )
+      );
+      await self.clients.claim();
+    })
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
@@ -47,7 +54,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin || url.pathname.includes('/push/')) return;
 
   event.respondWith(
-    fetch(request)
+    fetch(request, { cache: 'no-cache' })
       .then((response) => {
         if (response && response.status === 200 && response.type === 'basic') {
           const cloned = response.clone();

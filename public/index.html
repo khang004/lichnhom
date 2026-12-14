@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#be185d" />
+  <meta name="app-version" content="makeup-calendar-v104" />
   <meta name="description" content="Ứng dụng đặt và quản lý lịch làm việc theo thời gian thực cho nhóm" />
   <meta property="og:title" content="Lịch Nhóm" />
   <meta property="og:description" content="Ứng dụng đặt và quản lý lịch làm việc theo thời gian thực cho nhóm" />
@@ -22,6 +23,15 @@
   <link rel="stylesheet" href="css/styles.css" />
 </head>
 <body>
+  <dialog id="app-update-banner" class="app-update-dialog" aria-labelledby="app-update-title" aria-describedby="app-update-description">
+    <span class="material-symbols-outlined app-update-icon" aria-hidden="true">system_update</span>
+    <h2 id="app-update-title">Đã có phiên bản mới</h2>
+    <p id="app-update-description">Cập nhật để sử dụng các thay đổi mới nhất. Hãy lưu nội dung đang nhập trước khi cập nhật.</p>
+    <div class="app-update-actions">
+      <button id="btn-close-update" type="button" class="btn btn-outline">Đóng</button>
+      <button id="btn-update-app" type="button" class="btn btn-primary">Cập nhật ngay</button>
+    </div>
+  </dialog>
 
   <div id="config-banner" class="config-banner hidden">
     <strong>Chưa cấu hình Firebase:</strong> Hãy điền thông tin project Firebase vào tệp

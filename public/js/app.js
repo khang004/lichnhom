@@ -29,6 +29,7 @@ const NOTIFIED_UPCOMING_KEY = 'makeup_notified_upcoming';
 import { clearHolidayDecorations, initHolidayDecorations, syncHolidayForDates } from './holidays.js';
 import { isPushConfigured, PUSH_CONFIG } from './push-config.js';
 import { initMobileInputs } from './mobile-inputs.js';
+import { registerAppUpdates } from './app-update.js';
 import { addDays, getCurrentYearMonthVN, getGridDateRange, getTodayVN, getWeekDays } from './timezone.js';
 
 let oneSignalReady = null;
@@ -148,11 +149,7 @@ const state = {
 };
 
 function registerServiceWorker() {
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch((err) => {
-      console.warn('Không thể đăng ký Service Worker:', err);
-    });
-  }
+  registerAppUpdates();
 }
 
 function showScreen(screen) {

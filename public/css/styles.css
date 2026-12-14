@@ -18,6 +18,62 @@
   --radius-sm: 10px;
 }
 
+.app-update-dialog {
+  width: min(400px, calc(100% - 32px));
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  margin: auto;
+  padding: 24px;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-md);
+  text-align: center;
+}
+
+.app-update-dialog::backdrop {
+  background: rgba(15, 10, 18, 0.5);
+}
+
+.app-update-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 30px;
+}
+
+.app-update-dialog h2 {
+  margin: 16px 0 8px;
+  font-size: 20px;
+}
+
+.app-update-dialog p {
+  margin: 0 0 20px;
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.app-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.app-update-actions .btn {
+  flex: 1 1 120px;
+  min-height: 48px;
+}
+
+html.update-dialog-open {
+  overflow: hidden;
+}
+
 * {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
