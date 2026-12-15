@@ -15,6 +15,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   setDoc,
   updateDoc,
   writeBatch,
@@ -593,6 +594,34 @@ export async function updateTeamMember(uid, updates) {
     ...updates,
     updatedAt: serverTimestamp()
   });
+}
+
+export async function diagnoseAndRecoverGroupAccess(uid, expectedGroupId) {
+  if (!db || !uid || !expectedGroupId) return { status: 'unknown' };
+  const readServer = async (ref) => {
+    try {
+      if (typeof getDocFromServer === 'function') return await getDocFromServer(ref);
+    } catch (_) {}
+    return await getDoc(ref);
+  };
+  try {
+    const userSnap = await readServer(doc(db, 'users', uid));
+    if (!userSnap.exists()) return { status: 'missing-user' };
+    const uData = userSnap.data() || {};
+    if (uData.active === false) return { status: 'user-disabled' };
+    const serverGroupId = uData.groupId || '';
+    if (!serverGroupId || serverGroupId !== expectedGroupId) {
+      return { status: 'stale-cache', serverGroupId };
+    }
+    const groupSnap = await readServer(doc(db, 'groups', expectedGroupId));
+    if (!groupSnap.exists() || groupSnap.data()?.active === false) {
+      await leaveGroup(uid);
+      return { status: 'group-inactive' };
+    }
+    return { status: 'rules-mismatch' };
+  } catch (err) {
+    return { status: 'error', error: err };
+  }
 }
 
 export async function leaveGroup(uid) {

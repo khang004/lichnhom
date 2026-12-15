@@ -5,6 +5,7 @@ import {
   createAppointment,
   createTeamMember,
   deleteAppointment,
+  diagnoseAndRecoverGroupAccess,
   disbandGroup,
   findNextActiveAppointmentDate,
   getCurrentIdToken,
@@ -715,7 +716,7 @@ function subscribeActiveRange(onReady = () => {}) {
       onReady();
     },
     (err) => {
-      showToast(`Lỗi đồng bộ lịch: ${err.message}`, 'error');
+      void handleSyncPermissionError(err, 'Lỗi đồng bộ lịch', subscribedGroup, subscribedUid);
       onReady();
     }
   );
@@ -751,7 +752,7 @@ function startRealtimeData() {
       usersReady();
     },
     (err) => {
-      showToast(`Lỗi tải danh sách nhóm: ${err.message}`, 'error');
+      void handleSyncPermissionError(err, 'Lỗi tải danh sách nhóm', subscribedGroup, state.currentUser?.uid);
       usersReady();
     }
   );
@@ -769,6 +770,54 @@ function startRealtimeData() {
   );
   state.unsubAllCustomers = unsubAllForCustomers;
   return ready;
+}
+
+let syncPermRecoveryPromise = null;
+async function handleSyncPermissionError(err, fallbackPrefix, groupId, uid) {
+  if (err?.code !== 'permission-denied' || !groupId || !uid) {
+    showToast(`${fallbackPrefix}: ${err?.message || 'Không có quyền truy cập.'}`, 'error');
+    return;
+  }
+  if (syncPermRecoveryPromise) return syncPermRecoveryPromise;
+  syncPermRecoveryPromise = (async () => {
+    try {
+      const result = await diagnoseAndRecoverGroupAccess(uid, groupId);
+      if (state.currentUser?.uid !== uid) return;
+      if (result.status === 'stale-cache') {
+        clearSubscriptions();
+        if (!result.serverGroupId) {
+          initOneSignalForUser(null);
+          state.currentUser = { ...state.currentUser, groupId: '', groupName: '', role: 'member' };
+          state.users = [];
+          state.appointments = [];
+          refreshAllViews();
+        }
+        return;
+      }
+      if (result.status === 'group-inactive') {
+        clearSubscriptions();
+        initOneSignalForUser(null);
+        state.currentUser = { ...state.currentUser, groupId: '', groupName: '', role: 'member' };
+        state.users = [];
+        state.appointments = [];
+        refreshAllViews();
+        showToast('Nhóm này đã giải tán hoặc không còn tồn tại. Vui lòng tạo hoặc tham gia nhóm mới.', 'info');
+        return;
+      }
+      if (result.status === 'rules-mismatch') {
+        showToast('Thiếu quyền Firestore (firestore.rules). Hãy triển khai lại firestore.rules lên Firebase Console hoặc chạy firebase deploy --only firestore.', 'error');
+        return;
+      }
+      if (result.status === 'user-disabled') {
+        showToast('Tài khoản của bạn đã bị tạm khoá.', 'error');
+        return;
+      }
+      showToast(`${fallbackPrefix}: ${err?.message || 'Missing or insufficient permissions.'}`, 'error');
+    } finally {
+      setTimeout(() => { syncPermRecoveryPromise = null; }, 2000);
+    }
+  })();
+  return syncPermRecoveryPromise;
 }
 
 function clearSubscriptions() {
