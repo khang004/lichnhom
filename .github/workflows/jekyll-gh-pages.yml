@@ -1,4 +1,4 @@
-name: Deploy static content to Pages
+name: Deploy PWA to GitHub Pages
 
 on:
   push:
@@ -23,9 +23,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Stamp PWA build version
+        run: node scripts/stamp-version.cjs
       - name: Setup Pages
         uses: actions/configure-pages@v5
-      - name: Upload artifact
+      - name: Upload public directory
         uses: actions/upload-pages-artifact@v3
         with:
           path: "public"
