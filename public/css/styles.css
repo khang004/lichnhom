@@ -2579,7 +2579,6 @@ html, body {
 }
 
 html.modal-open,
-html.modal-open,
 body.modal-open {
   overflow: hidden !important;
   overscroll-behavior: none;
@@ -4198,7 +4197,7 @@ body.modal-open .month-grid {
   }
 
   .appt-lotus-form {
-    padding: 10px 10px calc(12px + env(safe-area-inset-bottom));
+    padding: 10px 10px 0;
     gap: 8px;
   }
 
@@ -4230,7 +4229,8 @@ body.modal-open .month-grid {
   }
 
   .appt-lotus-actions .btn {
-    min-height: 44px;
+    min-height: 42px;
+    padding: 8px 12px;
   }
 }
 
@@ -4263,16 +4263,27 @@ body.modal-open .month-grid {
     background: var(--surface);
   }
 
+  #appointment-modal .appt-lotus-sheet {
+    padding-bottom: 0;
+  }
+
   #appointment-modal .appt-lotus-actions {
     background: var(--bg);
     bottom: 0;
+    padding: 8px 0 calc(8px + env(safe-area-inset-bottom));
+    margin-top: 2px;
+  }
+
+  #appointment-modal .appt-lotus-actions > .btn {
+    min-height: 42px;
+    padding: 8px 12px;
   }
 
   .keyboard-open #appointment-modal .appt-lotus-actions,
   .keyboard-open #detail-modal .modal-actions {
     position: static;
     bottom: auto;
-    padding-bottom: 12px;
+    padding-bottom: 10px;
   }
 }
 

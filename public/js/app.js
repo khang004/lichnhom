@@ -1367,7 +1367,10 @@ function openNewAppointmentModal(presetDate = null, presetHour = null) {
   document.getElementById('appt-service').value = '';
   document.getElementById('appt-location').value = '';
   document.getElementById('appt-price').value = '';
-  document.getElementById('appt-date').value = presetDate || state.selectedDate || getTodayVN();
+  const defaultDate = presetDate || state.selectedDate || getTodayVN();
+  const dateEl = document.getElementById('appt-date');
+  dateEl.value = defaultDate;
+  dateEl.dataset.defaultValue = defaultDate;
   const suggestBox = document.getElementById('customer-suggest-list');
   if (suggestBox) {
     suggestBox.classList.add('hidden');
@@ -1376,8 +1379,14 @@ function openNewAppointmentModal(presetDate = null, presetHour = null) {
 
   const startHour = typeof presetHour === 'number' ? presetHour : 9;
   const endHour = Math.min(23, startHour + 1);
-  document.getElementById('appt-start-time').value = `${String(startHour).padStart(2, '0')}:00`;
-  document.getElementById('appt-end-time').value = `${String(endHour).padStart(2, '0')}:00`;
+  const defaultStart = `${String(startHour).padStart(2, '0')}:00`;
+  const defaultEnd = `${String(endHour).padStart(2, '0')}:00`;
+  const startEl = document.getElementById('appt-start-time');
+  const endEl = document.getElementById('appt-end-time');
+  startEl.value = defaultStart;
+  startEl.dataset.defaultValue = defaultStart;
+  endEl.value = defaultEnd;
+  endEl.dataset.defaultValue = defaultEnd;
   document.getElementById('appt-form-error').classList.add('hidden');
 
   const isAllMode = state.viewScopeId === 'ALL_MY_GROUPS' && (state.currentUser.groups?.length || 0) > 1;
@@ -1424,9 +1433,18 @@ function openEditAppointmentModal(appt) {
   document.getElementById('appt-service').value = appt.service || '';
   document.getElementById('appt-location').value = appt.location || '';
   document.getElementById('appt-price').value = appt.price ? formatPriceInput(appt.price) : '';
-  document.getElementById('appt-date').value = appt.date || state.selectedDate;
-  document.getElementById('appt-start-time').value = appt.startTime || '09:00';
-  document.getElementById('appt-end-time').value = appt.endTime || '10:00';
+  const editDate = appt.date || state.selectedDate || getTodayVN();
+  const editStart = appt.startTime || '09:00';
+  const editEnd = appt.endTime || '10:00';
+  const dateEl = document.getElementById('appt-date');
+  const startEl = document.getElementById('appt-start-time');
+  const endEl = document.getElementById('appt-end-time');
+  dateEl.value = editDate;
+  dateEl.dataset.defaultValue = editDate;
+  startEl.value = editStart;
+  startEl.dataset.defaultValue = editStart;
+  endEl.value = editEnd;
+  endEl.dataset.defaultValue = editEnd;
   document.getElementById('appt-form-error').classList.add('hidden');
   const suggestBox = document.getElementById('customer-suggest-list');
   if (suggestBox) {
@@ -2540,6 +2558,21 @@ function bindEvents() {
     const normalized = parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : cleaned;
     input.value = formatPriceInput(normalized);
   });
+
+  const bindNonEmptyDateTime = (id, getFallback) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const restoreIfEmpty = () => {
+      if (!el.value) {
+        el.value = el.dataset.defaultValue || getFallback();
+      }
+    };
+    el.addEventListener('change', restoreIfEmpty);
+    el.addEventListener('blur', restoreIfEmpty);
+  };
+  bindNonEmptyDateTime('appt-date', () => state.selectedDate || getTodayVN());
+  bindNonEmptyDateTime('appt-start-time', () => '09:00');
+  bindNonEmptyDateTime('appt-end-time', () => '10:00');
 
   document.getElementById('btn-add-appt').addEventListener('click', () => openNewAppointmentModal());
   document.getElementById('fab-add-appt')?.addEventListener('click', () => openNewAppointmentModal());

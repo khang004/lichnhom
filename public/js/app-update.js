@@ -7,6 +7,7 @@ export function registerAppUpdates() {
   let registration;
   let updateAvailable = false;
   let dismissed = false;
+  let leftApp = false;
   let lastCheck = 0;
   let checking = false;
   let updating = false;
@@ -173,9 +174,24 @@ export function registerAppUpdates() {
     }
   };
   const reopen = () => {
-    if (document.visibilityState === 'hidden') return;
+    if (document.visibilityState === 'hidden') {
+      leftApp = true;
+      return;
+    }
+    leftApp = false;
     dismissed = false;
+    if (registration?.waiting) updateAvailable = true;
     show();
+    void check();
+  };
+  const onLeave = () => {
+    leftApp = true;
+  };
+  const onFocus = () => {
+    if (leftApp) {
+      reopen();
+      return;
+    }
     void check();
   };
 
@@ -199,6 +215,8 @@ export function registerAppUpdates() {
   }).catch(error => console.warn('Không thể đăng ký Service Worker:', error));
   document.addEventListener('visibilitychange', reopen);
   window.addEventListener('pageshow', reopen);
-  window.addEventListener('focus', check);
+  window.addEventListener('pagehide', onLeave);
+  window.addEventListener('blur', onLeave);
+  window.addEventListener('focus', onFocus);
   window.addEventListener('online', check);
 }

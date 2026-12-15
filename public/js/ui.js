@@ -133,14 +133,29 @@ function syncBodyScrollLock() {
 
   if (!document.body?.style) return;
   if (anyOpen && !isBodyLocked) {
+    lockedScrollY = typeof window !== 'undefined' ? (window.scrollY || window.pageYOffset || 0) : 0;
     const sbw = typeof window !== 'undefined' && document.documentElement
       ? Math.max(0, window.innerWidth - document.documentElement.clientWidth)
       : 0;
     document.body.style.paddingRight = sbw > 0 ? `${sbw}px` : '';
+    document.body.style.position = 'fixed';
+    document.body.style.top = `-${lockedScrollY}px`;
+    document.body.style.left = '0';
+    document.body.style.right = '0';
+    document.body.style.width = '100%';
     isBodyLocked = true;
   } else if (!anyOpen && isBodyLocked) {
+    const restoreY = lockedScrollY;
     document.body.style.paddingRight = '';
+    document.body.style.position = '';
+    document.body.style.top = '';
+    document.body.style.left = '';
+    document.body.style.right = '';
+    document.body.style.width = '';
     isBodyLocked = false;
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo(0, restoreY);
+    }
   }
 }
 
