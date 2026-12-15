@@ -298,50 +298,114 @@ function createMatrix(text) {
 /**
  * Vẽ thẻ ảnh QR mời vào nhóm lên canvas (nền trắng, mã QR chuẩn dễ quét + tên nhóm & mã mời).
  */
-export function renderGroupQrCard(canvas, { url, groupName = 'Lịch Nhóm', inviteCode = '' }) {
-  if (!canvas || !url) return;
+export function renderGroupQrCard(canvas, {
+  url,
+  groupName = 'Lịch Nhóm',
+  inviteCode = '',
+  groupAvatarUrl = '',
+  groupColor = '#db2777',
+  groupIcon = ''
+}) {
+  if (!canvas || !url) return Promise.resolve();
   const matrix = createMatrix(url);
   const size = matrix.length;
   const quiet = 4;
   const cell = Math.max(6, Math.floor(320 / (size + quiet * 2)));
   const qrPx = (size + quiet * 2) * cell;
   const pad = 24;
+  const headerH = 54;
   const width = qrPx + pad * 2;
   const footerH = 74;
-  const height = qrPx + pad + footerH;
+  const height = headerH + qrPx + pad + footerH;
 
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
 
-  // Nền trắng sạch giúp máy quét QR nhận diện cực nhanh
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, width, height);
+  const paintBase = (avatarImg = null) => {
+    // Nền trắng sạch giúp máy quét QR nhận diện cực nhanh
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
 
-  ctx.fillStyle = '#111827';
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      if (matrix[r][c]) {
-        ctx.fillRect(pad + (c + quiet) * cell, pad + (r + quiet) * cell, cell, cell);
+    // Thanh tiêu đề thương hiệu nhóm ở trên mã QR
+    const cleanTitle = (groupName || 'Lịch Nhóm').trim();
+    const avSize = 36;
+    const avY = 14 + avSize / 2;
+    ctx.font = '700 17px system-ui, -apple-system, sans-serif';
+    let headTitle = cleanTitle;
+    const maxHeadW = width - 84;
+    while (headTitle.length > 3 && ctx.measureText(headTitle).width > maxHeadW) {
+      headTitle = headTitle.slice(0, -2) + '…';
+    }
+    const textW = ctx.measureText(headTitle).width;
+    const totalW = avSize + 10 + textW;
+    const startX = Math.max(16, (width - totalW) / 2);
+    const avCx = startX + avSize / 2;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(avCx, avY, avSize / 2, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+    if (avatarImg) {
+      ctx.drawImage(avatarImg, startX, 14, avSize, avSize);
+    } else {
+      ctx.fillStyle = groupColor || '#db2777';
+      ctx.fillRect(startX, 14, avSize, avSize);
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = groupIcon ? '18px system-ui, Apple Color Emoji, Segoe UI Emoji, sans-serif' : '700 16px system-ui, sans-serif';
+      const fallbackChar = groupIcon || cleanTitle.charAt(0).toUpperCase() || 'L';
+      ctx.fillText(fallbackChar, avCx, avY + 1);
+    }
+    ctx.restore();
+
+    ctx.fillStyle = '#111827';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 17px system-ui, -apple-system, sans-serif';
+    ctx.fillText(headTitle, startX + avSize + 10, avY + 1);
+
+    const qrTop = headerH + 6;
+    ctx.fillStyle = '#111827';
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        if (matrix[r][c]) {
+          ctx.fillRect(pad + (c + quiet) * cell, qrTop + (r + quiet) * cell, cell, cell);
+        }
       }
     }
-  }
 
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'alphabetic';
-  ctx.fillStyle = '#111827';
-  ctx.font = '700 17px system-ui, -apple-system, sans-serif';
-  let title = (groupName || 'Lịch Nhóm').trim();
-  const maxTextW = width - 32;
-  while (title.length > 3 && ctx.measureText(title).width > maxTextW) {
-    title = title.slice(0, -2) + '…';
-  }
-  ctx.fillText(title, width / 2, qrPx + pad + 26);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#111827';
+    ctx.font = '700 16px system-ui, -apple-system, sans-serif';
+    let title = cleanTitle;
+    const maxTextW = width - 32;
+    while (title.length > 3 && ctx.measureText(title).width > maxTextW) {
+      title = title.slice(0, -2) + '…';
+    }
+    ctx.fillText(title, width / 2, qrTop + qrPx + 24);
 
-  ctx.fillStyle = '#be185d';
-  ctx.font = '700 14px system-ui, -apple-system, sans-serif';
-  ctx.fillText(`Quét QR để vào nhóm · ${inviteCode}`, width / 2, qrPx + pad + 52);
-  ctx.textAlign = 'left';
+    ctx.fillStyle = groupColor || '#be185d';
+    ctx.font = '700 14px system-ui, -apple-system, sans-serif';
+    ctx.fillText(`Quét QR để vào nhóm · ${inviteCode}`, width / 2, qrTop + qrPx + 48);
+    ctx.textAlign = 'left';
+  };
+
+  paintBase(null);
+  if (!groupAvatarUrl) return Promise.resolve();
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      paintBase(img);
+      resolve();
+    };
+    img.onerror = () => resolve();
+    img.src = groupAvatarUrl;
+  });
 }
 
 // =========================================================================

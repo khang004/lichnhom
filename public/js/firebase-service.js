@@ -18,6 +18,8 @@ import {
   getDocFromServer,
   setDoc,
   updateDoc,
+  deleteDoc,
+  deleteField,
   writeBatch,
   query,
   where,
@@ -51,6 +53,47 @@ export function initFirebase() {
   return true;
 }
 
+export function normalizeGroupRole(role) {
+  if (role === 'leader') return 'leader';
+  if (role === 'deputy') return 'deputy';
+  return 'member';
+}
+
+export function extractUserGroups(data) {
+  const map = new Map();
+  const rawMap = data?.memberships && typeof data.memberships === 'object' ? data.memberships : {};
+  for (const [gid, entry] of Object.entries(rawMap)) {
+    if (!gid || !entry || typeof entry !== 'object') continue;
+    map.set(gid, {
+      groupId: gid,
+      groupName: entry.groupName || gid,
+      role: normalizeGroupRole(entry.role),
+      joinedAt: entry.joinedAt || null
+    });
+  }
+  if (Array.isArray(data?.groupIds)) {
+    for (const gid of data.groupIds) {
+      if (gid && !map.has(gid)) {
+        map.set(gid, {
+          groupId: gid,
+          groupName: data.groupId === gid ? (data.groupName || gid) : gid,
+          role: data.groupId === gid ? normalizeGroupRole(data.role) : 'member',
+          joinedAt: data.groupId === gid ? (data.groupJoinedAt || null) : null
+        });
+      }
+    }
+  }
+  if (data?.groupId && !map.has(data.groupId)) {
+    map.set(data.groupId, {
+      groupId: data.groupId,
+      groupName: data.groupName || data.groupId,
+      role: normalizeGroupRole(data.role),
+      joinedAt: data.groupJoinedAt || null
+    });
+  }
+  return [...map.values()];
+}
+
 export function subscribeAuth(callback) {
   authListenerCallback = callback;
   if (!auth) return () => {};
@@ -76,15 +119,23 @@ export function subscribeAuth(callback) {
           return;
         }
         const data = userSnap.data();
+        const groups = extractUserGroups(data);
+        const primaryGroup =
+          (data.groupId && groups.find((g) => g.groupId === data.groupId)) ||
+          groups[0] ||
+          null;
         callback({
           uid: firebaseUser.uid,
           email: firebaseUser.email || data.email || '',
           name: data.name || 'Thành viên',
-          role: data.role === 'leader' ? 'leader' : 'member',
+          role: primaryGroup?.role || normalizeGroupRole(data.role),
           color: data.color || '#db2777',
           avatarUrl: data.avatarUrl || '',
-          groupId: data.groupId || '',
-          groupName: data.groupName || '',
+          groupId: primaryGroup?.groupId || '',
+          groupName: primaryGroup?.groupName || '',
+          groups,
+          groupIds: groups.map((g) => g.groupId),
+          hasLegacyMembershipOnly: Boolean(data.groupId && (!data.memberships || !data.memberships[data.groupId])),
           active: data.active !== false
         });
       }, (err) => callback({ uid: firebaseUser.uid, email: firebaseUser.email, error: err }));
@@ -182,26 +233,186 @@ export async function verifyInviteCode(rawCode) {
   return { groupId: code, groupName: data.name || code };
 }
 
+function buildLegacyBackfillData(uData) {
+  const groups = extractUserGroups(uData);
+  const existingMemberships = uData?.memberships && typeof uData.memberships === 'object' ? uData.memberships : {};
+  const memberships = {};
+  for (const g of groups) {
+    const existing = existingMemberships[g.groupId];
+    memberships[g.groupId] = existing && typeof existing === 'object'
+      ? existing
+      : {
+          groupName: g.groupName || g.groupId,
+          role: normalizeGroupRole(g.role),
+          joinedAt: g.joinedAt || uData.groupJoinedAt || uData.createdAt || serverTimestamp()
+        };
+  }
+  return {
+    groups,
+    groupIds: groups.map((g) => g.groupId),
+    memberships
+  };
+}
+
+export async function ensureLegacyUserMembershipSync(user) {
+  if (!db || !user?.uid || !user.groupId) return;
+  try {
+    const userRef = doc(db, 'users', user.uid);
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) return;
+    const uData = snap.data() || {};
+    const { groups, groupIds, memberships } = buildLegacyBackfillData(uData);
+    const batch = writeBatch(db);
+    let dirty = false;
+
+    if (!uData.memberships || !uData.groupIds || groups.some((g) => !uData.memberships[g.groupId])) {
+      batch.update(userRef, {
+        groupIds,
+        memberships,
+        updatedAt: serverTimestamp()
+      });
+      dirty = true;
+    }
+
+    for (const g of groups) {
+      const gSnap = await getDoc(doc(db, 'groups', g.groupId));
+      if (!gSnap.exists() || gSnap.data()?.active === false) continue;
+      const mRef = doc(db, 'groups', g.groupId, 'members', user.uid);
+      const mSnap = await getDoc(mRef);
+      if (!mSnap.exists()) {
+        batch.set(mRef, {
+          uid: user.uid,
+          groupId: g.groupId,
+          name: uData.name || user.name || 'Thành viên',
+          email: uData.email || user.email || '',
+          role: normalizeGroupRole(g.role),
+          color: uData.color || '#db2777',
+          avatarUrl: uData.avatarUrl || '',
+          active: true,
+          joinedAt: g.joinedAt || uData.groupJoinedAt || serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+        dirty = true;
+      }
+    }
+    if (dirty) await batch.commit();
+  } catch (err) {
+    if (err?.code !== 'permission-denied') {
+      console.warn('Đồng bộ membership cũ:', err?.message || err);
+    }
+  }
+}
+
 export async function assignGroupToCurrentUser({ uid, mode, groupName, inviteCode }) {
+  const tagStep = (step, err) => {
+    if (err && typeof err === 'object') err.step = step;
+    throw err;
+  };
   let groupInfo;
   let role = 'member';
   if (mode === 'create') {
-    groupInfo = await createUniqueGroup(groupName, uid);
+    try {
+      groupInfo = await createUniqueGroup(groupName, uid);
+    } catch (err) {
+      tagStep('1-create-group', err);
+    }
     role = 'leader';
   } else {
     groupInfo = await verifyInviteCode(inviteCode);
     role = 'member';
   }
 
-  await updateDoc(doc(db, 'users', uid), {
+  const userRef = doc(db, 'users', uid);
+  const userSnap = await getDoc(userRef);
+  const uData = userSnap.exists() ? (userSnap.data() || {}) : {};
+  const { groupIds, memberships } = buildLegacyBackfillData(uData);
+
+  if (mode === 'join' && memberships[groupInfo.groupId]) {
+    const existingRole = memberships[groupInfo.groupId].role || 'member';
+    const memberRef = doc(db, 'groups', groupInfo.groupId, 'members', uid);
+    const mSnap = await getDoc(memberRef);
+    if (!mSnap.exists()) {
+      await setDoc(memberRef, {
+        uid,
+        groupId: groupInfo.groupId,
+        name: uData.name || 'Thành viên',
+        email: uData.email || '',
+        role: existingRole,
+        color: uData.color || '#db2777',
+        avatarUrl: uData.avatarUrl || '',
+        active: true,
+        joinedAt: memberships[groupInfo.groupId].joinedAt || serverTimestamp(),
+        updatedAt: serverTimestamp()
+      }).catch((err) => tagStep('2b-sync-member', err));
+    }
+    return { ...groupInfo, role: existingRole, alreadyMember: true };
+  }
+
+  // Nếu tài khoản cũ chưa chuẩn hoá memberships/groupIds cho khớp nhau, chuẩn hoá trước 1 bước cho sạch rules
+  const needsBackfill = uData.groupId && (
+    !Array.isArray(uData.groupIds)
+    || uData.groupIds.length !== groupIds.length
+    || !uData.memberships
+    || !uData.memberships[uData.groupId]
+  );
+  if (needsBackfill) {
+    await updateDoc(userRef, {
+      groupIds,
+      memberships,
+      updatedAt: serverTimestamp()
+    }).catch((err) => tagStep('2-sync-legacy-user', err));
+  }
+
+  const targetMemberRef = doc(db, 'groups', groupInfo.groupId, 'members', uid);
+  const targetMemberSnap = await getDoc(targetMemberRef);
+  if (targetMemberSnap.exists() && targetMemberSnap.data()?.active === false) {
+    throw new Error('Bạn đang bị Trưởng/Phó nhóm khóa quyền xem lịch trong nhóm này.');
+  }
+
+  const nextGroupIds = groupIds.includes(groupInfo.groupId) ? groupIds : [...groupIds, groupInfo.groupId];
+  const nextMemberships = {
+    ...memberships,
+    [groupInfo.groupId]: {
+      groupName: groupInfo.groupName,
+      role,
+      joinedAt: serverTimestamp()
+    }
+  };
+
+  await updateDoc(userRef, {
     groupId: groupInfo.groupId,
     groupName: groupInfo.groupName,
     groupJoinedAt: serverTimestamp(),
     role,
+    groupIds: nextGroupIds,
+    memberships: nextMemberships,
+    lastGroupId: groupInfo.groupId,
     updatedAt: serverTimestamp()
-  });
+  }).catch((err) => tagStep('3a-save-user', err));
 
-  return { ...groupInfo, role };
+  if (targetMemberSnap.exists()) {
+    await updateDoc(targetMemberRef, {
+      name: uData.name || 'Thành viên',
+      color: uData.color || '#db2777',
+      avatarUrl: uData.avatarUrl || '',
+      updatedAt: serverTimestamp()
+    }).catch((err) => tagStep('3b-save-member', err));
+  } else {
+    await setDoc(targetMemberRef, {
+      uid,
+      groupId: groupInfo.groupId,
+      name: uData.name || 'Thành viên',
+      email: uData.email || '',
+      role,
+      color: uData.color || '#db2777',
+      avatarUrl: uData.avatarUrl || '',
+      active: true,
+      joinedAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    }).catch((err) => tagStep('3b-save-member', err));
+  }
+
+  return { ...groupInfo, role, alreadyMember: false };
 }
 
 export async function registerWithEmail({ name, email, password, color }) {
@@ -273,23 +484,133 @@ export async function logoutUser() {
 }
 
 export function subscribeUsers(groupId, callback, onError) {
-  const q = query(collection(db, 'users'), where('groupId', '==', groupId));
-  return onSnapshot(
-    q,
+  const legacyMap = new Map();
+  const memberMap = new Map();
+  let legacyLoaded = false;
+  let membersLoaded = false;
+  let membersFromCache = true;
+
+  const emit = () => {
+    if (!legacyLoaded || !membersLoaded) return;
+    const merged = new Map();
+    for (const [uid, u] of legacyMap.entries()) {
+      merged.set(uid, u);
+    }
+    for (const [uid, m] of memberMap.entries()) {
+      const prev = merged.get(uid) || {};
+      merged.set(uid, {
+        ...prev,
+        ...m,
+        uid
+      });
+    }
+    const list = [...merged.values()].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'vi'));
+    callback(list, { fromCache: membersFromCache });
+  };
+
+  const unsubMembers = onSnapshot(
+    collection(db, 'groups', groupId, 'members'),
     (snapshot) => {
-      const list = snapshot.docs
-        .map((d) => ({
-          uid: d.id,
-          ...d.data()
-        }))
-        .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'vi'));
-      callback(list);
+      memberMap.clear();
+      for (const d of snapshot.docs) {
+        memberMap.set(d.id, { uid: d.id, ...d.data() });
+      }
+      membersLoaded = true;
+      membersFromCache = Boolean(snapshot.metadata?.fromCache);
+      emit();
     },
     (err) => {
-      console.error('Lỗi đồng bộ danh sách nhóm:', err);
+      console.error('Lỗi đồng bộ thành viên nhóm:', err);
+      membersLoaded = true;
+      membersFromCache = false;
+      emit();
       if (onError) onError(err);
     }
   );
+
+  const unsubLegacy = onSnapshot(
+    query(collection(db, 'users'), where('groupId', '==', groupId)),
+    (snapshot) => {
+      legacyMap.clear();
+      for (const d of snapshot.docs) {
+        legacyMap.set(d.id, { uid: d.id, ...d.data() });
+      }
+      legacyLoaded = true;
+      emit();
+    },
+    () => {
+      // Nếu lỗi query legacy vẫn giữ dữ liệu từ subcollection members
+      legacyLoaded = true;
+      emit();
+    }
+  );
+
+  return () => {
+    unsubMembers();
+    unsubLegacy();
+  };
+}
+
+export function subscribeAllMyUsers(currentUser, leaderGroupIds, callback, onError) {
+  const groupIds = [...new Set([...(leaderGroupIds || [])].map((g) => String(g || '').trim()).filter(Boolean))];
+  if (!currentUser?.uid) {
+    callback([]);
+    return () => {};
+  }
+  if (!groupIds.length) {
+    callback([currentUser]);
+    return () => {};
+  }
+
+  let disposed = false;
+  const perGroup = new Map();
+  const settled = new Set();
+  const cacheFlags = new Map();
+
+  const emit = () => {
+    if (disposed || settled.size < groupIds.length) return;
+    const merged = new Map([[currentUser.uid, currentUser]]);
+    for (const list of perGroup.values()) {
+      for (const u of list) {
+        if (!u?.uid) continue;
+        const prev = merged.get(u.uid) || {};
+        merged.set(u.uid, { ...prev, ...u, uid: u.uid });
+      }
+    }
+    const users = [...merged.values()].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'vi'));
+    const anyFromCache = [...cacheFlags.values()].some(Boolean);
+    callback(users, { fromCache: anyFromCache });
+  };
+
+  const unsubs = groupIds.map((gid) =>
+    subscribeUsers(
+      gid,
+      (list, meta) => {
+        if (disposed) return;
+        perGroup.set(gid, list);
+        cacheFlags.set(gid, Boolean(meta?.fromCache));
+        settled.add(gid);
+        emit();
+      },
+      (err) => {
+        if (disposed) return;
+        perGroup.set(gid, []);
+        cacheFlags.set(gid, false);
+        settled.add(gid);
+        if (err?.code !== 'permission-denied' && onError) onError(err);
+        emit();
+      }
+    )
+  );
+
+  return () => {
+    disposed = true;
+    for (const u of unsubs) {
+      try {
+        if (typeof u === 'function') u();
+      } catch (_) {}
+    }
+  };
 }
 
 export function subscribeAppointmentsRange(groupId, startDate, endDate, callback, onError) {
@@ -316,7 +637,154 @@ export function subscribeAppointmentsRange(groupId, startDate, endDate, callback
   );
 }
 
-export async function findNextActiveAppointmentDate(groupId, afterDate, filterUid = 'ALL') {
+export function subscribeAllMyAppointmentsRange(uid, startDate, endDate, allowedGroupIds, callback, onError, leaderGroupIds = null) {
+  const groupIds = [...new Set([...(allowedGroupIds || [])].map((g) => String(g || '').trim()).filter(Boolean))];
+  const leaderSet = leaderGroupIds instanceof Set ? leaderGroupIds : new Set(leaderGroupIds || []);
+  if (!uid || !groupIds.length) {
+    callback([]);
+    return () => {};
+  }
+
+  let disposed = false;
+  const perGroup = new Map();
+  const settled = new Set();
+  const succeeded = new Set();
+  let lastErr = null;
+
+  const emit = () => {
+    if (disposed || settled.size < groupIds.length) return;
+    if (succeeded.size === 0 && lastErr && onError) {
+      onError(lastErr);
+    }
+    const mergedMap = new Map();
+    for (const items of perGroup.values()) {
+      for (const item of items) {
+        mergedMap.set(item.id, item);
+      }
+    }
+    const list = [...mergedMap.values()].sort((a, b) => {
+      if (a.date !== b.date) return a.date.localeCompare(b.date);
+      return (a.startMin || 0) - (b.startMin || 0);
+    });
+    callback(list);
+  };
+
+  const unsubs = groupIds.map((gid) =>
+    subscribeAppointmentsRange(
+      gid,
+      startDate,
+      endDate,
+      (groupList) => {
+        if (disposed) return;
+        perGroup.set(
+          gid,
+          leaderSet.has(gid) ? groupList : groupList.filter((a) => a.assigneeId === uid)
+        );
+        succeeded.add(gid);
+        settled.add(gid);
+        emit();
+      },
+      (err) => {
+        if (disposed) return;
+        if (err?.code === 'permission-denied') {
+          perGroup.set(gid, []);
+          lastErr = err;
+          settled.add(gid);
+          emit();
+          return;
+        }
+        console.error(`Lỗi đồng bộ lịch nhóm ${gid}:`, err);
+        settled.add(gid);
+        if (onError) onError(err);
+        emit();
+      }
+    )
+  );
+
+  return () => {
+    disposed = true;
+    for (const u of unsubs) {
+      try {
+        if (typeof u === 'function') u();
+      } catch (_) {}
+    }
+  };
+}
+
+export async function findCrossGroupConflicts({
+  assigneeId,
+  date,
+  startMin,
+  endMin,
+  excludeGroupId,
+  excludeApptId = '',
+  otherGroupIds = []
+}) {
+  if (!db || !assigneeId || !date) return { conflicts: [], failedGroups: [] };
+  const targets = [...new Set((otherGroupIds || []).map((g) => String(g || '').trim()).filter((g) => g && g !== excludeGroupId))];
+  if (!targets.length) return { conflicts: [], failedGroups: [] };
+
+  const conflicts = [];
+  const failedGroups = [];
+  await Promise.all(
+    targets.map(async (gid) => {
+      try {
+        const q = query(
+          collection(db, 'appointments'),
+          where('groupId', '==', gid),
+          where('date', '==', date)
+        );
+        const snap = await getDocs(q);
+        for (const d of snap.docs) {
+          const a = { id: d.id, ...d.data() };
+          if (
+            a.assigneeId === assigneeId &&
+            a.status === 'active' &&
+            a.id !== excludeApptId &&
+            isTimeOverlap(startMin, endMin, a.startMin, a.endMin)
+          ) {
+            conflicts.push(a);
+          }
+        }
+      } catch (err) {
+        failedGroups.push({ groupId: gid, error: err?.message || err?.code || 'Lỗi kết nối' });
+      }
+    })
+  );
+  return { conflicts, failedGroups };
+}
+
+export async function findNextActiveAppointmentDate(groupId, afterDate, filterUid = 'ALL', selfUid = '', allowedGroupIds = null, leaderGroupIds = null) {
+  if (groupId === 'ALL_MY_GROUPS' && selfUid) {
+    const groupIds = [...new Set([...(allowedGroupIds || [])].map((g) => String(g || '').trim()).filter(Boolean))];
+    const leaderSet = leaderGroupIds instanceof Set ? leaderGroupIds : new Set(leaderGroupIds || []);
+    if (!groupIds.length) return null;
+    const dates = await Promise.all(
+      groupIds.map(async (gid) => {
+        try {
+          const filtered = query(
+            collection(db, 'appointments'),
+            where('groupId', '==', gid),
+            where('date', '>', afterDate),
+            orderBy('date')
+          );
+          const snap = await getDocs(filtered);
+          return snap.docs.find((docItem) => {
+            const d = docItem.data();
+            if (d.status !== 'active') return false;
+            if (filterUid !== 'ALL') {
+              return d.assigneeId === filterUid && (leaderSet.has(gid) || filterUid === selfUid);
+            }
+            return leaderSet.has(gid) || d.assigneeId === selfUid;
+          })?.data().date || null;
+        } catch (_) {
+          return null;
+        }
+      })
+    );
+    const valid = dates.filter(Boolean).sort();
+    return valid[0] || null;
+  }
   const q = query(collection(db, 'appointments'), where('groupId', '==', groupId), where('status', '==', 'active'), where('date', '>', afterDate), orderBy('date'), limit(1));
   if (filterUid !== 'ALL') {
     const filtered = query(collection(db, 'appointments'), where('groupId', '==', groupId), where('date', '>', afterDate), orderBy('date'));
@@ -382,7 +850,53 @@ function lockPayload(groupId, assigneeId, date, slots, appointmentId) {
   return { groupId, assigneeId, date, slots, sortedIds, appointmentId, updatedAt: serverTimestamp() };
 }
 
-export async function createAppointment(input, currentUser) {
+async function assertNoCrossGroupLockOverlapInTx(tx, { assigneeId, date, startMin, endMin, excludeGroupId, otherGroupIds = [] }) {
+  const targets = [...new Set((otherGroupIds || []).map((g) => String(g || '').trim()).filter((g) => g && g !== excludeGroupId))].slice(0, 8);
+  if (!targets.length) return;
+
+  const conflictGroupIds = [];
+  const failedGroupIds = [];
+  const snaps = await Promise.all(
+    targets.map(async (ogid) => {
+      try {
+        const snap = await tx.get(doc(db, 'dayLocks', lockKey(ogid, assigneeId, date)));
+        return { ogid, snap, err: null };
+      } catch (err) {
+        return { ogid, snap: null, err };
+      }
+    })
+  );
+
+  for (const { ogid, snap, err } of snaps) {
+    if (err) {
+      failedGroupIds.push(ogid);
+      continue;
+    }
+    if (!snap || !snap.exists()) continue;
+    const slots = snap.data()?.slots || {};
+    for (const slot of Object.values(slots)) {
+      if (isTimeOverlap(startMin, endMin, slot?.startMin, slot?.endMin)) {
+        conflictGroupIds.push(ogid);
+        break;
+      }
+    }
+  }
+
+  if (conflictGroupIds.length > 0) {
+    throw Object.assign(
+      new Error('Phát hiện lịch trùng giờ ở nhóm khác trong lúc lưu.'),
+      { code: 'cross-group-conflict', conflictGroupIds }
+    );
+  }
+  if (failedGroupIds.length > 0) {
+    throw Object.assign(
+      new Error('Không thể kiểm tra trùng lịch ở nhóm khác trong lúc lưu.'),
+      { code: 'cross-group-check-failed', failedGroupIds }
+    );
+  }
+}
+
+export async function createAppointment(input, currentUser, options = {}) {
   const { startMin, endMin, price } = validateAppointmentInput(input);
   if (currentUser.role !== 'leader' && input.assigneeId !== currentUser.uid) {
     throw new Error('Thành viên chỉ được đặt lịch cho chính mình.');
@@ -394,6 +908,16 @@ export async function createAppointment(input, currentUser) {
 
   await runTransaction(db, async (tx) => {
     const lockSnap = await tx.get(lockRef);
+    if (!options.allowCrossGroupOverlap && input.assigneeId === currentUser.uid) {
+      await assertNoCrossGroupLockOverlapInTx(tx, {
+        assigneeId: input.assigneeId,
+        date: input.date,
+        startMin,
+        endMin,
+        excludeGroupId: currentUser.groupId,
+        otherGroupIds: options.otherGroupIds
+      });
+    }
     const existingSlots = lockSnap.exists() ? { ...(lockSnap.data().slots || {}) } : { ...legacy };
 
     for (const [slotId, slot] of Object.entries(existingSlots)) {
@@ -433,7 +957,7 @@ export async function createAppointment(input, currentUser) {
   return apptRef.id;
 }
 
-export async function updateAppointment(apptId, input, currentUser) {
+export async function updateAppointment(apptId, input, currentUser, options = {}) {
   const { startMin, endMin, price } = validateAppointmentInput(input);
   const apptRef = doc(db, 'appointments', apptId);
   const before = await getDoc(apptRef);
@@ -463,6 +987,16 @@ export async function updateAppointment(apptId, input, currentUser) {
 
     const oldLockSnap = await tx.get(oldLockRef);
     const newLockSnap = oldLockId === newLockId ? oldLockSnap : await tx.get(newLockRef);
+    if (!options.allowCrossGroupOverlap && input.assigneeId === currentUser.uid) {
+      await assertNoCrossGroupLockOverlapInTx(tx, {
+        assigneeId: input.assigneeId,
+        date: input.date,
+        startMin,
+        endMin,
+        excludeGroupId: currentUser.groupId,
+        otherGroupIds: options.otherGroupIds
+      });
+    }
 
     const newSlots = newLockSnap.exists() ? { ...(newLockSnap.data().slots || {}) } : { ...newLegacy };
 
@@ -556,8 +1090,10 @@ export async function deleteAppointment(apptId, currentUser) {
     const lockRef = doc(db, 'dayLocks', lockKey(currentUser.groupId, existing.assigneeId, existing.date));
     const lockSnap = await tx.get(lockRef);
     const slots = lockSnap.exists() ? { ...(lockSnap.data().slots || {}) } : { ...legacy };
-    delete slots[apptId];
-    tx.set(lockRef, lockPayload(currentUser.groupId, existing.assigneeId, existing.date, slots, apptId));
+    if (!lockSnap.exists() || Object.prototype.hasOwnProperty.call(slots, apptId)) {
+      delete slots[apptId];
+      tx.set(lockRef, lockPayload(currentUser.groupId, existing.assigneeId, existing.date, slots, apptId));
+    }
     tx.delete(apptRef);
   });
 }
@@ -573,27 +1109,111 @@ export async function createTeamMember({ name, email, password, role, color, gro
   const newUid = cred.user.uid;
   await signOut(secondaryAuth);
 
-  await setDoc(doc(db, 'users', newUid), {
-    name: name.trim(),
-    email: email.trim().toLowerCase(),
-    role: role === 'leader' ? 'leader' : 'member',
-    color: color || '#db2777',
+  const cleanName = name.trim();
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanRole = role === 'deputy' ? 'deputy' : 'member';
+  const cleanColor = color || '#db2777';
+  const cleanGroupName = groupName || '';
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'users', newUid), {
+    name: cleanName,
+    email: cleanEmail,
+    role: cleanRole,
+    color: cleanColor,
     avatarUrl: '',
     groupId,
-    groupName: groupName || '',
+    groupName: cleanGroupName,
     groupJoinedAt: serverTimestamp(),
+    groupIds: [groupId],
+    memberships: {
+      [groupId]: {
+        groupName: cleanGroupName,
+        role: cleanRole,
+        joinedAt: serverTimestamp()
+      }
+    },
     active: true,
     createdAt: serverTimestamp()
   });
+  batch.set(doc(db, 'groups', groupId, 'members', newUid), {
+    uid: newUid,
+    groupId,
+    name: cleanName,
+    email: cleanEmail,
+    role: cleanRole,
+    color: cleanColor,
+    avatarUrl: '',
+    active: true,
+    joinedAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  });
+  await batch.commit();
 
   return newUid;
 }
 
-export async function updateTeamMember(uid, updates) {
-  await updateDoc(doc(db, 'users', uid), {
-    ...updates,
-    updatedAt: serverTimestamp()
-  });
+export async function updateTeamMember(uid, updates, groupId = '', options = {}) {
+  const targetGid = groupId || updates.groupId || '';
+  if (!targetGid) {
+    throw new Error('Không xác định được nhóm cần cập nhật thành viên.');
+  }
+  const batch = writeBatch(db);
+  const memberRef = doc(db, 'groups', targetGid, 'members', uid);
+  const userRef = doc(db, 'users', uid);
+  const [memberSnap, userSnap] = await Promise.all([getDoc(memberRef), getDoc(userRef)]);
+  const uData = userSnap.exists() ? (userSnap.data() || {}) : {};
+
+  // Khóa trong nhóm chỉ khóa quyền xem lịch của thành viên ở nhóm đó, không khóa nick/tài khoản chung.
+  const memberUpdates = { ...updates };
+  if (memberSnap.exists()) {
+    batch.update(memberRef, {
+      ...memberUpdates,
+      updatedAt: serverTimestamp()
+    });
+  } else {
+    batch.set(memberRef, {
+      uid,
+      groupId: targetGid,
+      name: memberUpdates.name || uData.name || 'Thành viên',
+      email: uData.email || '',
+      role: normalizeGroupRole(memberUpdates.role || uData.memberships?.[targetGid]?.role || uData.role),
+      color: memberUpdates.color || uData.color || '#db2777',
+      avatarUrl: memberUpdates.avatarUrl ?? uData.avatarUrl ?? '',
+      active: memberUpdates.active !== undefined ? memberUpdates.active : true,
+      joinedAt: uData.memberships?.[targetGid]?.joinedAt || uData.groupJoinedAt || serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+  }
+
+  const userUpdate = {};
+  if (updates.role) {
+    const { groupIds, memberships } = buildLegacyBackfillData(uData);
+    const nextGroupIds = groupIds.includes(targetGid) ? groupIds : [...groupIds, targetGid];
+    const nextMemberships = {
+      ...memberships,
+      [targetGid]: {
+        groupName: memberships[targetGid]?.groupName || uData.groupName || targetGid,
+        role: normalizeGroupRole(updates.role),
+        joinedAt: memberships[targetGid]?.joinedAt || uData.groupJoinedAt || serverTimestamp()
+      }
+    };
+    if (!Array.isArray(uData.groupIds) || !uData.groupIds.includes(targetGid)) {
+      userUpdate.groupIds = nextGroupIds;
+    }
+    userUpdate.memberships = nextMemberships;
+    userUpdate.lastGroupId = targetGid;
+    if (uData.groupId === targetGid) userUpdate.role = normalizeGroupRole(updates.role);
+  }
+  if (updates.active === true && uData.active === false && options?.actorRole !== 'deputy') {
+    userUpdate.active = true;
+    userUpdate.lastGroupId = targetGid;
+  }
+  if (Object.keys(userUpdate).length > 0) {
+    userUpdate.updatedAt = serverTimestamp();
+    batch.update(userRef, userUpdate);
+  }
+  await batch.commit();
 }
 
 export async function diagnoseAndRecoverGroupAccess(uid, expectedGroupId) {
@@ -609,14 +1229,18 @@ export async function diagnoseAndRecoverGroupAccess(uid, expectedGroupId) {
     if (!userSnap.exists()) return { status: 'missing-user' };
     const uData = userSnap.data() || {};
     if (uData.active === false) return { status: 'user-disabled' };
-    const serverGroupId = uData.groupId || '';
-    if (!serverGroupId || serverGroupId !== expectedGroupId) {
-      return { status: 'stale-cache', serverGroupId };
+    const groups = extractUserGroups(uData);
+    if (!groups.some((g) => g.groupId === expectedGroupId)) {
+      return { status: 'stale-cache', serverGroupId: groups[0]?.groupId || '' };
     }
     const groupSnap = await readServer(doc(db, 'groups', expectedGroupId));
     if (!groupSnap.exists() || groupSnap.data()?.active === false) {
-      await leaveGroup(uid);
+      await leaveGroup(uid, expectedGroupId);
       return { status: 'group-inactive' };
+    }
+    const memberSnap = await readServer(doc(db, 'groups', expectedGroupId, 'members', uid));
+    if (memberSnap.exists() && memberSnap.data()?.active === false) {
+      return { status: 'member-locked', groupId: expectedGroupId };
     }
     return { status: 'rules-mismatch' };
   } catch (err) {
@@ -624,38 +1248,205 @@ export async function diagnoseAndRecoverGroupAccess(uid, expectedGroupId) {
   }
 }
 
-export async function leaveGroup(uid) {
-  await updateDoc(doc(db, 'users', uid), {
-    groupId: '',
-    groupName: '',
-    groupJoinedAt: null,
-    role: 'member',
+async function detachUserFromGroup(batch, userRef, uData, targetGroupId) {
+  const { groupIds, memberships } = buildLegacyBackfillData(uData);
+  const nextGroupIds = groupIds.filter((g) => g !== targetGroupId);
+  const nextMemberships = { ...memberships };
+  delete nextMemberships[targetGroupId];
+
+  const fallbackId = nextGroupIds[0] || '';
+  const fallbackEntry = fallbackId ? nextMemberships[fallbackId] : null;
+  const userUpdate = {
+    groupIds: nextGroupIds,
+    memberships: nextMemberships,
+    lastGroupId: targetGroupId,
     updatedAt: serverTimestamp()
-  });
+  };
+  if ((uData.groupId || '') === targetGroupId || !uData.groupId) {
+    userUpdate.groupId = fallbackId;
+    userUpdate.groupName = fallbackEntry?.groupName || '';
+    userUpdate.role = fallbackEntry?.role || 'member';
+    userUpdate.groupJoinedAt = fallbackEntry?.joinedAt || null;
+  }
+  batch.update(userRef, userUpdate);
+  batch.delete(doc(db, 'groups', targetGroupId, 'members', userRef.id));
 }
 
-export async function removeMemberFromGroup(uid) {
-  await updateDoc(doc(db, 'users', uid), {
-    groupId: '',
-    groupName: '',
-    groupJoinedAt: null,
-    role: 'member',
-    updatedAt: serverTimestamp()
-  });
+export async function leaveGroup(uid, groupId) {
+  const userRef = doc(db, 'users', uid);
+  const snap = await getDoc(userRef);
+  const uData = snap.exists() ? (snap.data() || {}) : {};
+  const targetGid = groupId || uData.groupId || '';
+  if (!targetGid) return;
+  const batch = writeBatch(db);
+  await detachUserFromGroup(batch, userRef, uData, targetGid);
+  await batch.commit();
+}
+
+export async function removeMemberFromGroup(uid, groupId) {
+  const userRef = doc(db, 'users', uid);
+  const snap = await getDoc(userRef);
+  const uData = snap.exists() ? (snap.data() || {}) : {};
+  const targetGid = groupId || uData.groupId || '';
+  if (!targetGid) return;
+  const batch = writeBatch(db);
+  await detachUserFromGroup(batch, userRef, uData, targetGid);
+  await batch.commit();
 }
 
 export async function disbandGroup(groupId) {
   const leaderUid = auth.currentUser?.uid;
   if (!leaderUid || !groupId) throw new Error('Phiên đăng nhập không hợp lệ.');
-  const members = await getDocs(query(collection(db, 'users'), where('groupId', '==', groupId)));
-  if (members.size > 498) throw new Error('Nhóm quá lớn để giải tán trong một lần. Vui lòng liên hệ quản trị.');
-  const batch = writeBatch(db);
-  for (const member of members.docs) {
-    batch.update(member.ref, { groupId: '', groupName: '', groupJoinedAt: null, role: 'member', updatedAt: serverTimestamp() });
+
+  const memberDocs = await getDocs(collection(db, 'groups', groupId, 'members'));
+  const legacyDocs = await getDocs(query(collection(db, 'users'), where('groupId', '==', groupId)));
+  const uidSet = new Set();
+  for (const d of memberDocs.docs) uidSet.add(d.id);
+  for (const d of legacyDocs.docs) uidSet.add(d.id);
+
+  const others = [...uidSet].filter((id) => id !== leaderUid);
+  // Gỡ toàn bộ thành viên khác trước (<= 200 người/đợt) để Trưởng nhóm luôn giữ quyền ghi tới đợt cuối.
+  for (let i = 0; i < others.length; i += 200) {
+    const chunk = others.slice(i, i + 200);
+    const batch = writeBatch(db);
+    for (const memberUid of chunk) {
+      const userRef = doc(db, 'users', memberUid);
+      const userSnap = await getDoc(userRef);
+      if (userSnap.exists()) {
+        await detachUserFromGroup(batch, userRef, userSnap.data() || {}, groupId);
+      } else {
+        batch.delete(doc(db, 'groups', groupId, 'members', memberUid));
+      }
+    }
+    await batch.commit();
   }
 
-  batch.update(doc(db, 'groups', groupId), { active: false });
-  await batch.commit();
+  // Đợt cuối cùng mới gỡ chính Trưởng nhóm kèm đặt active = false cho nhóm.
+  const finalBatch = writeBatch(db);
+  if (uidSet.has(leaderUid)) {
+    const leaderRef = doc(db, 'users', leaderUid);
+    const leaderSnap = await getDoc(leaderRef);
+    if (leaderSnap.exists()) {
+      await detachUserFromGroup(finalBatch, leaderRef, leaderSnap.data() || {}, groupId);
+    } else {
+      finalBatch.delete(doc(db, 'groups', groupId, 'members', leaderUid));
+    }
+  }
+  finalBatch.update(doc(db, 'groups', groupId), { active: false });
+  await finalBatch.commit();
+}
+
+export function subscribeMyGroupsMeta(groupIds, callback) {
+  const ids = [...new Set([...(groupIds || [])].map((g) => String(g || '').trim()).filter(Boolean))];
+  if (!ids.length) {
+    callback(new Map());
+    return () => {};
+  }
+
+  let disposed = false;
+  const metaMap = new Map();
+  const emit = () => {
+    if (disposed) return;
+    callback(new Map(metaMap));
+  };
+
+  const unsubs = ids.map((gid) =>
+    onSnapshot(
+      doc(db, 'groups', gid),
+      (snap) => {
+        if (disposed) return;
+        if (snap.exists()) {
+          const d = snap.data() || {};
+          metaMap.set(gid, {
+            groupId: gid,
+            name: d.name || gid,
+            avatarUrl: d.avatarUrl || '',
+            color: d.color || '#db2777',
+            icon: d.icon || ''
+          });
+        } else {
+          metaMap.delete(gid);
+        }
+        emit();
+      },
+      () => {}
+    )
+  );
+
+  return () => {
+    disposed = true;
+    for (const u of unsubs) {
+      try {
+        if (typeof u === 'function') u();
+      } catch (_) {}
+    }
+  };
+}
+
+export async function updateGroupAppearance(groupId, { avatarUrl, color, icon } = {}) {
+  if (!groupId) throw new Error('Không xác định được nhóm.');
+  const updates = {};
+  if (avatarUrl !== undefined) updates.avatarUrl = String(avatarUrl || '');
+  if (color !== undefined) {
+    const c = String(color || '').trim();
+    if (c && !/^#[0-9a-fA-F]{6}$/.test(c)) {
+      throw new Error('Mã màu nhóm không hợp lệ.');
+    }
+    updates.color = c || '#db2777';
+  }
+  if (icon !== undefined) {
+    updates.icon = String(icon || '').trim().slice(0, 16);
+  }
+  if (!Object.keys(updates).length) return updates;
+  await updateDoc(doc(db, 'groups', groupId), updates);
+  return updates;
+}
+
+export async function renameGroup(groupId, newName) {
+  const cleanName = (newName || '').trim();
+  if (!cleanName) throw new Error('Vui lòng nhập tên nhóm.');
+  if (cleanName.length > 100) throw new Error('Tên nhóm tối đa 100 ký tự.');
+  if (!groupId) throw new Error('Không xác định được nhóm.');
+
+  await updateDoc(doc(db, 'groups', groupId), { name: cleanName });
+
+  const memberDocs = await getDocs(collection(db, 'groups', groupId, 'members'));
+  const legacyDocs = await getDocs(query(collection(db, 'users'), where('groupId', '==', groupId)));
+  const uidSet = new Set();
+  for (const d of memberDocs.docs) uidSet.add(d.id);
+  for (const d of legacyDocs.docs) uidSet.add(d.id);
+
+  const uids = [...uidSet];
+  for (let i = 0; i < uids.length; i += 400) {
+    const chunk = uids.slice(i, i + 400);
+    const batch = writeBatch(db);
+    let ops = 0;
+    for (const memberUid of chunk) {
+      const userRef = doc(db, 'users', memberUid);
+      const userSnap = await getDoc(userRef);
+      if (!userSnap.exists()) continue;
+      const uData = userSnap.data() || {};
+      const userUpdate = { lastGroupId: groupId, updatedAt: serverTimestamp() };
+      if (uData.memberships && uData.memberships[groupId]) {
+        userUpdate.memberships = {
+          ...uData.memberships,
+          [groupId]: {
+            ...uData.memberships[groupId],
+            groupName: cleanName
+          }
+        };
+      }
+      if (uData.groupId === groupId) {
+        userUpdate.groupName = cleanName;
+      }
+      if (Object.keys(userUpdate).length > 1) {
+        batch.update(userRef, userUpdate);
+        ops++;
+      }
+    }
+    if (ops > 0) await batch.commit();
+  }
+  return cleanName;
 }
 
 export async function updateOwnProfile(uid, { name, color, avatarUrl, newPassword }) {
@@ -673,7 +1464,20 @@ export async function updateOwnProfile(uid, { name, color, avatarUrl, newPasswor
     updates.avatarUrl = avatarUrl;
   }
 
-  await updateDoc(doc(db, 'users', uid), updates);
+  const userRef = doc(db, 'users', uid);
+  const snap = await getDoc(userRef);
+  const groups = snap.exists() ? extractUserGroups(snap.data() || {}) : [];
+
+  const batch = writeBatch(db);
+  batch.update(userRef, updates);
+  for (const g of groups) {
+    const mRef = doc(db, 'groups', g.groupId, 'members', uid);
+    const mSnap = await getDoc(mRef);
+    if (mSnap.exists()) {
+      batch.update(mRef, updates);
+    }
+  }
+  await batch.commit();
 
   if (newPassword) {
     if (newPassword.length < 6) {

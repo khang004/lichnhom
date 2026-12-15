@@ -7,6 +7,8 @@ import {
   deleteAppointment,
   diagnoseAndRecoverGroupAccess,
   disbandGroup,
+  ensureLegacyUserMembershipSync,
+  findCrossGroupConflicts,
   findNextActiveAppointmentDate,
   getCurrentIdToken,
   getPasswordResetWaitSeconds,
@@ -14,16 +16,21 @@ import {
   leaveGroup,
   loginWithEmail,
   logoutUser,
+  normalizeGroupRole,
   registerWithEmail,
   removeMemberFromGroup,
+  renameGroup,
   resetPasswordWithEmail,
+  subscribeAllMyAppointmentsRange,
+  subscribeAllMyUsers,
   subscribeAppointmentsRange,
   subscribeAuth,
+  subscribeMyGroupsMeta,
   subscribeUsers,
   updateAppointment,
+  updateGroupAppearance,
   updateOwnProfile,
-  updateTeamMember,
-  verifyInviteCode
+  updateTeamMember
 } from './firebase-service.js';
 import { clearHolidayDecorations, initHolidayDecorations, syncHolidayForDates } from './holidays.js';
 import { initMobileInputs } from './mobile-inputs.js';
@@ -37,6 +44,93 @@ const THEME_PREF_KEY = 'makeup_theme';
 const NOTIFIED_UPCOMING_KEY = 'makeup_notified_upcoming';
 const PUSH_MUTED_KEY = 'makeup_push_muted';
 const PENDING_INVITE_KEY = 'makeup_pending_invite';
+const ACTIVE_GROUP_PREFIX = 'makeup_active_group_';
+
+let pendingViewGroupId = '';
+function captureGroupParamFromUrl() {
+  try {
+    const url = new URL(window.location.href);
+    const gid = (url.searchParams.get('group') || '').trim().toUpperCase();
+    if (!gid) return '';
+    pendingViewGroupId = gid;
+    url.searchParams.delete('group');
+    window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+    return gid;
+  } catch (_) {
+    return '';
+  }
+}
+
+function readSavedScope(uid) {
+  if (!uid) return '';
+  try {
+    return (localStorage.getItem(ACTIVE_GROUP_PREFIX + uid) || '').trim();
+  } catch (_) {
+    return '';
+  }
+}
+
+function saveSelectedScope(uid, scopeId) {
+  if (!uid) return;
+  try {
+    if (scopeId) localStorage.setItem(ACTIVE_GROUP_PREFIX + uid, scopeId);
+    else localStorage.removeItem(ACTIVE_GROUP_PREFIX + uid);
+  } catch (_) {}
+}
+
+function getGroupNamesMap(user = state.currentUser) {
+  const m = new Map();
+  for (const g of user?.groups || []) {
+    m.set(g.groupId, g.groupName || g.groupId);
+  }
+  return m;
+}
+
+function getUserRoleInGroup(user, groupId) {
+  const entry = user?.groups?.find((g) => g.groupId === groupId);
+  if (entry) return normalizeGroupRole(entry.role);
+  if (user?.groupId === groupId) return normalizeGroupRole(user.role);
+  return 'member';
+}
+
+function resolveUserActiveScope(rawUser) {
+  if (!rawUser) return { user: null, scopeId: '' };
+  const groups = Array.isArray(rawUser.groups) ? rawUser.groups : [];
+  if (groups.length === 0) {
+    return {
+      user: { ...rawUser, groupId: '', groupName: '', role: 'member', groups: [], groupIds: [] },
+      scopeId: ''
+    };
+  }
+  const requested = pendingViewGroupId || readSavedScope(rawUser.uid) || rawUser.groupId;
+  pendingViewGroupId = '';
+  if (requested === 'ALL_MY_GROUPS' && groups.length >= 2) {
+    const primary = groups.find((g) => g.groupId === rawUser.groupId) || groups[0];
+    return {
+      user: {
+        ...rawUser,
+        groupId: primary.groupId,
+        groupName: primary.groupName,
+        role: primary.role,
+        groups,
+        groupIds: groups.map((g) => g.groupId)
+      },
+      scopeId: 'ALL_MY_GROUPS'
+    };
+  }
+  const matched = groups.find((g) => g.groupId === requested) || groups.find((g) => g.groupId === rawUser.groupId) || groups[0];
+  return {
+    user: {
+      ...rawUser,
+      groupId: matched.groupId,
+      groupName: matched.groupName,
+      role: matched.role,
+      groups,
+      groupIds: groups.map((g) => g.groupId)
+    },
+    scopeId: matched.groupId
+  };
+}
 
 function extractInviteFromInput(raw) {
   const str = (raw || '').trim();
@@ -157,14 +251,42 @@ function renderTeamQrPreview() {
     linkEl.textContent = inviteUrl;
     linkEl.title = inviteUrl;
   }
-  renderGroupQrCard(canvas, {
+  const meta = state.groupMetaMap?.get(user.groupId);
+  void renderGroupQrCard(canvas, {
     url: inviteUrl,
-    groupName: user.groupName || 'Lịch Nhóm',
-    inviteCode: user.groupId
+    groupName: meta?.name || user.groupName || 'Lịch Nhóm',
+    inviteCode: user.groupId,
+    groupAvatarUrl: meta?.avatarUrl || '',
+    groupColor: meta?.color || '#db2777',
+    groupIcon: meta?.icon || ''
   });
   if (shareBtn) {
     shareBtn.classList.toggle('hidden', typeof navigator.share !== 'function');
   }
+}
+
+function compressImageToSquareDataUrl(file, size = 160, quality = 0.8) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = () => reject(new Error('Không đọc được file ảnh.'));
+      img.src = reader.result;
+    };
+    reader.onerror = () => reject(new Error('Không đọc được file ảnh.'));
+    reader.readAsDataURL(file);
+  });
 }
 
 function canvasToPngBlob(canvas) {
@@ -212,14 +334,14 @@ async function tryAutoJoinPendingInvite(user) {
   if (autoJoinPromise) return autoJoinPromise;
   const inviteCode = readPendingInvite();
   if (!inviteCode || !user?.uid) return false;
-  if (user.groupId) {
+  const existing = user.groups?.find((g) => g.groupId.toUpperCase() === inviteCode);
+  if (existing) {
     savePendingInvite('');
+    cleanInviteQueryParam();
     syncLoginInviteBanner();
-    if (user.groupId.toUpperCase() === inviteCode) {
-      showToast(`Bạn đã ở trong nhóm ${user.groupName || inviteCode}.`, 'info');
-    } else {
-      showToast(`Bạn đang thuộc nhóm "${user.groupName || user.groupId}". Hãy rời nhóm hiện tại nếu muốn vào nhóm ${inviteCode}.`, 'info');
-    }
+    saveSelectedScope(user.uid, existing.groupId);
+    state.viewScopeId = existing.groupId;
+    showToast(`Đã chuyển sang nhóm ${existing.groupName || inviteCode}.`, 'info');
     return false;
   }
   autoJoinPromise = (async () => {
@@ -228,7 +350,9 @@ async function tryAutoJoinPendingInvite(user) {
       savePendingInvite('');
       cleanInviteQueryParam();
       syncLoginInviteBanner();
-      void notifyGroupViaWorker('joined', {});
+      saveSelectedScope(user.uid, info.groupId);
+      state.viewScopeId = info.groupId;
+      void notifyGroupViaWorker('joined', { groupId: info.groupId });
       showToast(`Đã tự động tham gia nhóm ${info.groupName}!`, 'success');
       return true;
     } catch (err) {
@@ -283,7 +407,10 @@ function withOneSignal(action) {
 }
 
 function initOneSignalForUser(user) {
-  const identity = user?.groupId ? user.uid + ':' + user.groupId : '';
+  const host = window.location.hostname;
+  if (host === '127.0.0.1' || host === 'localhost') return;
+  const hasGroups = Boolean(user?.uid && ((user.groups?.length || 0) > 0 || user.groupId));
+  const identity = hasGroups ? user.uid : '';
   if (identity === pushIdentity) return;
   pushIdentity = identity;
   if (!identity && !oneSignalReady) return;
@@ -293,7 +420,7 @@ function initOneSignalForUser(user) {
     await OneSignal.logout();
     if (identity) {
       await OneSignal.login(user.uid);
-      await OneSignal.User.addTag('groupId', user.groupId);
+      if (user.groupId) await OneSignal.User.addTag('groupId', user.groupId);
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && localStorage.getItem(PUSH_MUTED_KEY) !== '1') {
         await OneSignal.User.PushSubscription.optIn();
       }
@@ -301,11 +428,12 @@ function initOneSignalForUser(user) {
   }).catch((error) => {
     if (pushIdentity !== identity) return;
     pushIdentity = '';
+    if (String(error?.message || '').includes('Can only be used on')) return;
     showToast('Chưa kết nối được thiết bị với dịch vụ thông báo. ' + (error.message || ''), 'error');
   });
 }
 
-async function notifyGroupViaWorker(event, data) {
+async function notifyGroupViaWorker(event, data = {}) {
   if (!isPushConfigured()) return;
   const savedMessage =
     event === 'joined'
@@ -317,12 +445,16 @@ async function notifyGroupViaWorker(event, data) {
           : event === 'cancelled'
             ? 'Đã hủy lịch'
             : 'Lịch đã lưu';
+  const payload = { ...data };
+  if (!payload.groupId && typeof state !== 'undefined' && state?.currentUser?.groupId) {
+    payload.groupId = state.currentUser.groupId;
+  }
   try {
     const token = await getCurrentIdToken();
     const response = await fetch(PUSH_CONFIG.workerUrl.replace(/\/$/, '') + '/notify-' + event, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-      body: JSON.stringify(data)
+      body: JSON.stringify(payload)
     });
     let result;
     try {
@@ -331,7 +463,12 @@ async function notifyGroupViaWorker(event, data) {
       throw new Error('Dịch vụ thông báo chưa được cập nhật hoặc trả về phản hồi không hợp lệ.');
     }
     if (!response.ok || result?.ok !== true) {
-      throw new Error(result?.error || 'Dịch vụ thông báo chưa xác nhận gửi thành công.');
+      const errMsg = result?.error || 'Dịch vụ thông báo chưa xác nhận gửi thành công.';
+      if (response.status === 502 && errMsg.includes('Chưa có thiết bị nhận push hợp lệ')) {
+        console.warn('Thông báo đẩy nền chưa gửi (chưa có thiết bị nhận push):', errMsg);
+        return;
+      }
+      throw new Error(errMsg);
     }
   } catch (error) {
     console.warn(error);
@@ -342,11 +479,14 @@ async function notifyGroupViaWorker(event, data) {
 import {
   aggregateFinishedCustomers,
   closeModal,
+  createGroupAvatar,
+  formatRoleLabel,
   openModal,
   populateAssigneeSelect,
   renderCalendar,
   renderCustomerHistoryModal,
   renderCustomersView,
+  renderGroupSwitcherModal,
   renderHeaderUser,
   renderMemberFilterBar,
   renderStatsView,
@@ -358,11 +498,43 @@ import {
   updateCurrentTimeLine
 } from './ui.js';
 
+async function callGroupActionViaWorker(actionPath, payload = {}) {
+  if (!isPushConfigured()) return { fallback: true };
+  try {
+    const token = await getCurrentIdToken();
+    const response = await fetch(PUSH_CONFIG.workerUrl.replace(/\/$/, '') + '/' + actionPath.replace(/^\//, ''), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify(payload)
+    });
+    if (response.status === 404 || response.status === 503) {
+      return { fallback: true };
+    }
+    let result = null;
+    try {
+      result = await response.json();
+    } catch (_) {
+      throw new Error('Dịch vụ xử lý nhóm trả về phản hồi không hợp lệ.');
+    }
+    if (!response.ok || result?.ok !== true) {
+      throw new Error(result?.error || 'Không thể thực hiện thao tác nhóm trên máy chủ.');
+    }
+    return { fallback: false, result };
+  } catch (err) {
+    if (err instanceof TypeError) {
+      // Lỗi mạng tới Worker: fallback ghi Firestore trực tiếp và không gửi push sai
+      return { fallback: true };
+    }
+    throw err;
+  }
+}
+
 const initialYM = getCurrentYearMonthVN();
 const initialToday = getTodayVN();
 
 const state = {
   currentUser: null,
+  viewScopeId: '',
   users: [],
   usersMap: new Map(),
   appointments: [],
@@ -382,9 +554,67 @@ const state = {
   allCustomers: [],
   nextHintDate: null,
   knownApptIds: null,
+  knownApptStatuses: new Map(),
   unsubUsers: null,
-  unsubAppointments: null
+  unsubAppointments: null,
+  unsubGroupMeta: null,
+  groupMetaMap: new Map(),
+  groupMetaKeys: '',
+  lockedGroupId: ''
 };
+
+function syncGroupMetaSubscription(groupIds) {
+  const ids = [...new Set([...(groupIds || [])].map((g) => String(g || '').trim()).filter(Boolean))].sort();
+  const key = ids.join(',');
+  if (key === state.groupMetaKeys && state.unsubGroupMeta) return;
+  if (state.unsubGroupMeta) {
+    state.unsubGroupMeta();
+    state.unsubGroupMeta = null;
+  }
+  state.groupMetaKeys = key;
+  if (!ids.length) {
+    state.groupMetaMap = new Map();
+    return;
+  }
+  state.unsubGroupMeta = subscribeMyGroupsMeta(ids, (metaMap) => {
+    state.groupMetaMap = metaMap;
+    if (!state.currentUser) return;
+    refreshAllViews();
+    if (!document.getElementById('group-switcher-modal')?.classList.contains('hidden')) {
+      renderGroupSwitcherModal(
+        state.currentUser,
+        state.viewScopeId || state.currentUser.groupId,
+        (nextScope) => { void switchActiveScope(nextScope); },
+        state.groupMetaMap
+      );
+    }
+    if (!document.getElementById('team-modal')?.classList.contains('hidden')) {
+      const gid = state.currentUser.groupId;
+      const meta = gid ? metaMap.get(gid) : null;
+      const nameEl = document.getElementById('team-group-name');
+      if (nameEl && meta?.name) nameEl.textContent = meta.name;
+      if (document.getElementById('team-avatar-editor')?.classList.contains('hidden')) {
+        const avEl = document.getElementById('team-group-avatar');
+        if (avEl) {
+          const rendered = createGroupAvatar(meta, 'avatar-md', meta?.name || state.currentUser.groupName || 'N');
+          avEl.className = rendered.className;
+          avEl.style.backgroundColor = rendered.style.backgroundColor;
+          avEl.replaceChildren(...rendered.childNodes);
+        }
+      }
+      renderTeamQrPreview();
+    }
+  });
+}
+
+function clearGroupMetaSubscription() {
+  if (state.unsubGroupMeta) {
+    state.unsubGroupMeta();
+    state.unsubGroupMeta = null;
+  }
+  state.groupMetaKeys = '';
+  state.groupMetaMap = new Map();
+}
 
 function openWeekAtDate(dateStr) {
   state.onlyBookedDays = false;
@@ -419,6 +649,17 @@ function stopWeekHintSubscription() {
   }
 }
 
+function getLeaderGroupIdsSet(user) {
+  const ids = new Set();
+  for (const g of user?.groups || []) {
+    if (g.role === 'leader' && g.groupId) ids.add(g.groupId);
+  }
+  if (!ids.size && user?.groupId && user?.role === 'leader') {
+    ids.add(user.groupId);
+  }
+  return ids;
+}
+
 async function updateWeekEmptyHint() {
   const banner = document.getElementById('week-hint-banner');
   const nextBtn = document.getElementById('btn-next-period');
@@ -444,13 +685,9 @@ async function updateWeekEmptyHint() {
 
   stopWeekHintSubscription();
   const groupId = state.currentUser.groupId;
+  const isAllMode = state.viewScopeId === 'ALL_MY_GROUPS';
   const filterUid = state.filterUid;
-
-  unsubWeekHint = subscribeAppointmentsRange(
-    groupId,
-    nextWeekStart,
-    nextWeekEnd,
-    async (nextWeekList) => {
+  const onNextWeek = async (nextWeekList) => {
       const nextActive = nextWeekList
         .filter((a) => a.status === 'active' && (filterUid === 'ALL' || a.assigneeId === filterUid))
         .sort((a, b) => a.date.localeCompare(b.date));
@@ -478,7 +715,14 @@ async function updateWeekEmptyHint() {
         )?.date || null;
       if (!nextDate) {
         try {
-          nextDate = await findNextActiveAppointmentDate(groupId, weekEnd, filterUid);
+          nextDate = await findNextActiveAppointmentDate(
+            isAllMode ? 'ALL_MY_GROUPS' : groupId,
+            weekEnd,
+            filterUid,
+            state.currentUser.uid,
+            isAllMode ? (state.currentUser.groupIds || []) : null,
+            isAllMode ? getLeaderGroupIdsSet(state.currentUser) : null
+          );
         } catch (_) {
           nextDate = null;
         }
@@ -492,9 +736,19 @@ async function updateWeekEmptyHint() {
       banner.textContent = `Tuần này đang trống · Có lịch sắp tới vào ${d}/${m}/${y} — Bấm để xem →`;
       banner.classList.remove('hidden');
       nextBtn.classList.add('has-hint');
-    },
-    () => {}
-  );
+  };
+
+  unsubWeekHint = isAllMode
+    ? subscribeAllMyAppointmentsRange(
+        state.currentUser.uid,
+        nextWeekStart,
+        nextWeekEnd,
+        new Set(state.currentUser.groupIds || []),
+        onNextWeek,
+        () => {},
+        getLeaderGroupIdsSet(state.currentUser)
+      )
+    : subscribeAppointmentsRange(groupId, nextWeekStart, nextWeekEnd, onNextWeek, () => {});
 }
 
 async function sendAppNotification(title, body, tag) {
@@ -579,10 +833,16 @@ function getStatsRangeAndLabel() {
 
 function refreshAllViews() {
   if (!state.currentUser) return;
-  renderHeaderUser(state.currentUser);
+  const isAllMode = state.viewScopeId === 'ALL_MY_GROUPS' && (state.currentUser.groups?.length || 0) > 1;
+  const groupNamesMap = isAllMode ? getGroupNamesMap(state.currentUser) : null;
+  renderHeaderUser(state.currentUser, state.viewScopeId, state.groupMetaMap);
 
-  const hasGroup = Boolean(state.currentUser.groupId);
-  if (!hasGroup) {
+  const hasGroup = Boolean(state.currentUser.groupId || (state.currentUser.groups?.length || 0) > 0);
+  const isLockedInGroup = !isAllMode && Boolean(
+    hasGroup && state.lockedGroupId && state.lockedGroupId === state.currentUser.groupId
+  );
+  const canViewSchedule = hasGroup && !isLockedInGroup;
+  if (!canViewSchedule) {
     state.onlyBookedDays = false;
     state.showCancelled = false;
   }
@@ -593,38 +853,44 @@ function refreshAllViews() {
   const filterDotEl = document.getElementById('filter-active-dot');
   if (onlyBookedEl) {
     onlyBookedEl.checked = state.onlyBookedDays;
-    onlyBookedEl.disabled = !hasGroup;
+    onlyBookedEl.disabled = !canViewSchedule;
   }
   if (showCancelledEl) {
     showCancelledEl.checked = state.showCancelled;
-    showCancelledEl.disabled = !hasGroup;
+    showCancelledEl.disabled = !canViewSchedule;
   }
   if (filterWrapEl) {
-    filterWrapEl.classList.toggle('hidden', !hasGroup);
+    filterWrapEl.classList.toggle('hidden', !canViewSchedule);
   }
   const hasFilterActive = state.onlyBookedDays || state.showCancelled;
   filterBtnEl?.classList.toggle('has-active', hasFilterActive);
   filterDotEl?.classList.toggle('hidden', !hasFilterActive);
-  document.getElementById('btn-share-schedule-img')?.classList.toggle('hidden', !hasGroup);
+  document.getElementById('btn-share-schedule-img')?.classList.toggle('hidden', !canViewSchedule);
+  document.getElementById('btn-add-appt')?.classList.toggle('hidden', isLockedInGroup);
+  document.getElementById('fab-add-appt')?.classList.toggle('hidden', isLockedInGroup);
 
   const noGroupBanner = document.getElementById('no-group-banner');
   if (noGroupBanner) {
     noGroupBanner.classList.toggle('hidden', hasGroup);
   }
+  const lockedGroupBanner = document.getElementById('locked-group-banner');
+  if (lockedGroupBanner) {
+    lockedGroupBanner.classList.toggle('hidden', !isLockedInGroup);
+  }
 
-  const isWeek = state.viewMode === 'week';
-  const isMonth = state.viewMode === 'month';
-  const isStats = state.viewMode === 'stats';
-  const isCustomers = state.viewMode === 'customers';
+  const isWeek = state.viewMode === 'week' && !isLockedInGroup;
+  const isMonth = state.viewMode === 'month' && !isLockedInGroup;
+  const isStats = state.viewMode === 'stats' && !isLockedInGroup;
+  const isCustomers = state.viewMode === 'customers' && !isLockedInGroup;
 
   document.getElementById('week-timetable-view').classList.toggle('hidden', !isWeek);
   document.getElementById('month-view').classList.toggle('hidden', !isMonth);
   document.getElementById('stats-view').classList.toggle('hidden', !isStats);
   document.getElementById('customers-view')?.classList.toggle('hidden', !isCustomers);
-  document.getElementById('btn-view-week').classList.toggle('active', isWeek);
-  document.getElementById('btn-view-month')?.classList.toggle('active', isMonth);
-  document.getElementById('btn-view-stats').classList.toggle('active', isStats);
-  document.getElementById('btn-view-customers')?.classList.toggle('active', isCustomers);
+  document.getElementById('btn-view-week').classList.toggle('active', state.viewMode === 'week');
+  document.getElementById('btn-view-month')?.classList.toggle('active', state.viewMode === 'month');
+  document.getElementById('btn-view-stats').classList.toggle('active', state.viewMode === 'stats');
+  document.getElementById('btn-view-customers')?.classList.toggle('active', state.viewMode === 'customers');
 
   const periodBtn = document.getElementById('period-label');
   if (periodBtn) {
@@ -632,7 +898,13 @@ function refreshAllViews() {
     periodBtn.title = isMonth ? 'Bấm để quay lại lịch tuần' : 'Bấm để mở lịch tháng';
   }
 
-  if (isWeek) {
+  if (isLockedInGroup) {
+    stopWeekHintSubscription();
+    hideWeekHint();
+    if (periodBtn) {
+      periodBtn.textContent = 'Đang khoá xem lịch';
+    }
+  } else if (isWeek) {
     renderWeekTimetable({
       anchorDate: state.selectedDate,
       appointments: state.appointments,
@@ -641,6 +913,7 @@ function refreshAllViews() {
       filterUid: state.filterUid,
       showCancelled: state.showCancelled,
       onlyBookedDays: state.onlyBookedDays,
+      groupNamesMap,
       onJumpToDate: openWeekAtDate,
       onEdit: openEditAppointmentModal,
       onCancel: openCancelAppointmentModal,
@@ -675,8 +948,9 @@ function refreshAllViews() {
       appointments: customerSource,
       searchQuery: state.customerSearch,
       tierFilter: state.customerTier,
+      groupNamesMap,
       onSelectCustomer: (customer) => {
-        renderCustomerHistoryModal(customer, state.usersMap);
+        renderCustomerHistoryModal(customer, state.usersMap, groupNamesMap);
         openModal('customer-history-modal');
       }
     });
@@ -700,20 +974,31 @@ function refreshAllViews() {
       appointments: state.appointments,
       users: state.users,
       usersMap: state.usersMap,
-      currentUser: state.currentUser
+      currentUser: state.currentUser,
+      groupNamesMap,
+      leaderGroupIds: isAllMode ? getLeaderGroupIdsSet(state.currentUser) : null,
+      groupMetaMap: state.groupMetaMap
     });
   }
 
-  renderMemberFilterBar(state.users, state.filterUid, (uid) => {
-    state.filterUid = uid;
-    refreshAllViews();
-  });
+  const filterBar = document.getElementById('member-filter-bar');
+  if (filterBar) filterBar.classList.toggle('hidden', isAllMode);
+  if (!isAllMode) {
+    renderMemberFilterBar(state.users, state.filterUid, (uid) => {
+      state.filterUid = uid;
+      refreshAllViews();
+    });
+  }
 
   const isLeader = state.currentUser.role === 'leader';
   const teamBtn = document.getElementById('btn-team-manage');
   if (teamBtn) {
     teamBtn.classList.remove('hidden');
-    teamBtn.title = isLeader ? 'Quản lý nhóm & thành viên' : 'Thông tin nhóm & thành viên';
+    teamBtn.title = isAllMode
+      ? 'Chọn nhóm để quản lý'
+      : isLeader
+        ? 'Quản lý nhóm & thành viên'
+        : 'Thông tin nhóm & thành viên';
   }
 }
 
@@ -730,33 +1015,37 @@ function subscribeActiveRange(onReady = () => {}) {
         ? { startDate: '2020-01-01', endDate: '2099-12-31' }
         : getGridDateRange(state.viewYear, state.viewMonth);
 
-  if (!state.currentUser?.groupId) {
+  if (!state.currentUser?.groupId && state.viewScopeId !== 'ALL_MY_GROUPS') {
     onReady();
     return;
   }
-  const subscribedGroup = state.currentUser.groupId;
+  const subscribedScope = state.viewScopeId || state.currentUser.groupId;
   const subscribedUid = state.currentUser.uid;
-  state.unsubAppointments = subscribeAppointmentsRange(
-    subscribedGroup,
-    range.startDate,
-    range.endDate,
-    (list) => {
-      if (state.currentUser?.groupId !== subscribedGroup || state.currentUser?.uid !== subscribedUid) return;
+  const onRangeSnapshot = (list) => {
+      const currentScope = state.viewScopeId || state.currentUser?.groupId;
+      if (currentScope !== subscribedScope || state.currentUser?.uid !== subscribedUid) return;
       if (rangeVersion !== activeRangeVersion) return;
       if (firstSnapshot || state.knownApptIds === null) {
         firstSnapshot = false;
         state.knownApptIds = new Set(list.map((a) => a.id));
+        state.knownApptStatuses = new Map(list.map((a) => [a.id, a.status]));
       } else {
         for (const a of list) {
+          const prevStatus = state.knownApptStatuses.get(a.id);
+          const [y, m, d] = a.date.split('-');
+          const gLabel = getGroupNamesMap(state.currentUser).get(a.groupId);
+          const prefix = gLabel ? `[${gLabel}] ` : '';
           if (!state.knownApptIds.has(a.id) && a.status === 'active' && a.createdBy !== state.currentUser?.uid) {
-            const [y, m, d] = a.date.split('-');
-            sendAppNotification(
-              'Có lịch đặt mới',
-              `${a.customerName} · ${d}/${m}/${y} (${a.startTime}–${a.endTime})`,
-              `new_${a.id}`
-            );
+            const body = `${a.customerName} · ${d}/${m}/${y} (${a.startTime}–${a.endTime})`;
+            showToast(`${prefix}Có lịch đặt mới: ${body}`, 'info');
+            sendAppNotification(`${prefix}Có lịch đặt mới`, body, `new_${a.id}`);
+          } else if (prevStatus === 'active' && a.status === 'cancelled' && a.cancelledBy !== state.currentUser?.uid) {
+            const body = `${a.customerName} · ${d}/${m}/${y} (${a.startTime}–${a.endTime})`;
+            showToast(`${prefix}Lịch hẹn đã bị huỷ: ${body}`, 'info');
+            sendAppNotification(`${prefix}Lịch hẹn đã bị huỷ`, body, `cancel_${a.id}`);
           }
           state.knownApptIds.add(a.id);
+          state.knownApptStatuses.set(a.id, a.status);
         }
       }
       state.appointments = list;
@@ -766,17 +1055,132 @@ function subscribeActiveRange(onReady = () => {}) {
       checkUpcomingNotifications(list);
       refreshAllViews();
       onReady();
-    },
-    (err) => {
-      void handleSyncPermissionError(err, 'Lỗi đồng bộ lịch', subscribedGroup, subscribedUid);
+  };
+  const onRangeErr = (err) => {
+      if (subscribedScope !== 'ALL_MY_GROUPS') {
+        void handleSyncPermissionError(err, 'Lỗi đồng bộ lịch', subscribedScope, subscribedUid);
+      } else {
+        showToast(`Lỗi đồng bộ lịch tổng hợp: ${err?.message || 'Không xác định'}`, 'error');
+      }
       onReady();
+  };
+
+  state.unsubAppointments = subscribedScope === 'ALL_MY_GROUPS'
+    ? subscribeAllMyAppointmentsRange(
+        subscribedUid,
+        range.startDate,
+        range.endDate,
+        new Set(state.currentUser.groupIds || []),
+        onRangeSnapshot,
+        onRangeErr,
+        getLeaderGroupIdsSet(state.currentUser)
+      )
+    : subscribeAppointmentsRange(subscribedScope, range.startDate, range.endDate, onRangeSnapshot, onRangeErr);
+}
+
+async function switchActiveScope(nextScopeId) {
+  if (!state.currentUser?.uid) return;
+  saveSelectedScope(state.currentUser.uid, nextScopeId);
+  const { user: resolved, scopeId } = resolveUserActiveScope(state.currentUser);
+  state.currentUser = resolved;
+  state.viewScopeId = scopeId;
+  state.filterUid = 'ALL';
+  state.knownApptIds = null;
+  state.knownApptStatuses = new Map();
+  state.appointments = [];
+  state.allCustomers = [];
+  resetWeekScroll();
+  closeModal('group-switcher-modal');
+  await startRealtimeData();
+}
+
+function toMillisSafe(ts) {
+  if (!ts) return 0;
+  if (typeof ts.toMillis === 'function') return ts.toMillis();
+  if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+  const parsed = Date.parse(ts);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function syncRealtimeMemberDiff(knownRef, users, myUid, groupLabel = '', meta = null) {
+  const nextMap = new Map(users.map((u) => [u.uid, u.name || 'Thành viên']));
+  if (!knownRef.initialized) {
+    knownRef.map = nextMap;
+    if (!meta?.fromCache) {
+      knownRef.initialized = true;
     }
-  );
+    return;
+  }
+  const prefix = groupLabel ? `[${groupLabel}] ` : '';
+  const now = Date.now();
+  for (const u of users) {
+    if (!u?.uid || u.uid === myUid || knownRef.map.has(u.uid)) continue;
+    const joinedMs = toMillisSafe(u.joinedAt || u.groupJoinedAt);
+    if (joinedMs > 0 && now - joinedMs > 120000) continue;
+    const msg = `${u.name || 'Thành viên'} vừa tham gia nhóm.`;
+    showToast(`${prefix}${msg}`, 'info');
+    sendAppNotification(`${prefix}Thành viên mới`, msg, `join_${u.uid}`);
+  }
+  for (const [uid, oldName] of knownRef.map.entries()) {
+    if (uid !== myUid && !nextMap.has(uid)) {
+      const msg = `${oldName} vừa rời khỏi nhóm.`;
+      showToast(`${prefix}${msg}`, 'info');
+      sendAppNotification(`${prefix}Thành viên rời nhóm`, msg, `leave_${uid}`);
+    }
+  }
+  knownRef.map = nextMap;
 }
 
 function startRealtimeData() {
   clearSubscriptions();
-  if (!state.currentUser?.groupId) return;
+  state.lockedGroupId = '';
+  const isAllMode = state.viewScopeId === 'ALL_MY_GROUPS' && (state.currentUser?.groups?.length || 0) > 1;
+  if (!state.currentUser?.groupId && !isAllMode) return;
+  if (isAllMode) {
+    const leaderGroupIds = getLeaderGroupIdsSet(state.currentUser);
+    state.users = [state.currentUser];
+    state.usersMap = new Map([[state.currentUser.uid, state.currentUser]]);
+    state.filterUid = 'ALL';
+    let usersReady;
+    let appointmentsReady;
+    const ready = Promise.all([
+      new Promise((r) => { usersReady = r; }),
+      new Promise((r) => { appointmentsReady = r; })
+    ]);
+    const allMembersRef = { initialized: false, map: new Map() };
+    state.unsubUsers = subscribeAllMyUsers(
+      state.currentUser,
+      leaderGroupIds,
+      (users, meta) => {
+        if (state.viewScopeId !== 'ALL_MY_GROUPS') return;
+        syncRealtimeMemberDiff(allMembersRef, users, state.currentUser?.uid, '', meta);
+        state.users = users;
+        state.usersMap = new Map(users.map((u) => [u.uid, u]));
+        refreshAllViews();
+        usersReady();
+      },
+      () => {
+        usersReady();
+      }
+    );
+    subscribeActiveRange(appointmentsReady);
+    state.unsubAllCustomers = subscribeAllMyAppointmentsRange(
+      state.currentUser.uid,
+      '2020-01-01',
+      '2099-12-31',
+      new Set(state.currentUser.groupIds || []),
+      (allList) => {
+        if (state.viewScopeId !== 'ALL_MY_GROUPS') return;
+        state.allCustomers = allList;
+        if (state.viewMode === 'customers') refreshAllViews();
+      },
+      () => {},
+      leaderGroupIds
+    );
+    refreshAllViews();
+    return ready;
+  }
+
   let usersReady;
   let appointmentsReady;
   const ready = Promise.all([
@@ -784,20 +1188,47 @@ function startRealtimeData() {
     new Promise((r) => { appointmentsReady = r; })
   ]);
   const subscribedGroup = state.currentUser.groupId;
+  const groupMembersRef = { initialized: false, map: new Map() };
   state.unsubUsers = subscribeUsers(
     subscribedGroup,
-    (users) => {
+    (users, meta) => {
+      syncRealtimeMemberDiff(
+        groupMembersRef,
+        users,
+        state.currentUser?.uid,
+        state.currentUser?.groupName || '',
+        meta
+      );
       state.users = users;
       state.usersMap = new Map(users.map((u) => [u.uid, u]));
       const me = state.usersMap.get(state.currentUser.uid);
       if (me) {
+        if (me.active === false) {
+          const alreadyLocked = state.lockedGroupId === subscribedGroup;
+          clearScheduleSubscriptions();
+          state.lockedGroupId = subscribedGroup;
+          state.appointments = [];
+          state.allCustomers = [];
+          refreshAllViews();
+          usersReady();
+          if (!alreadyLocked) {
+            showToast('Bạn đang bị Trưởng/Phó nhóm khóa quyền xem lịch trong nhóm này.', 'error');
+          }
+          return;
+        }
+        if (state.lockedGroupId === subscribedGroup) {
+          state.lockedGroupId = '';
+          usersReady();
+          void startRealtimeData();
+          return;
+        }
         state.currentUser = {
           ...state.currentUser,
           name: me.name || state.currentUser.name,
-          role: me.role === 'leader' ? 'leader' : 'member',
+          role: normalizeGroupRole(me.role),
           color: me.color || '#db2777',
           avatarUrl: me.avatarUrl || '',
-          active: me.active !== false
+          active: true
         };
       }
       refreshAllViews();
@@ -814,7 +1245,7 @@ function startRealtimeData() {
     '2020-01-01',
     '2099-12-31',
     (allList) => {
-      if (state.currentUser?.groupId !== subscribedGroup) return;
+      if (state.currentUser?.groupId !== subscribedGroup || state.viewScopeId === 'ALL_MY_GROUPS') return;
       state.allCustomers = allList;
       if (state.viewMode === 'customers') refreshAllViews();
     },
@@ -860,6 +1291,18 @@ async function handleSyncPermissionError(err, fallbackPrefix, groupId, uid) {
         showToast('Thiếu quyền Firestore (firestore.rules). Hãy triển khai lại firestore.rules lên Firebase Console hoặc chạy firebase deploy --only firestore.', 'error');
         return;
       }
+      if (result.status === 'member-locked') {
+        const alreadyLocked = state.lockedGroupId === groupId;
+        clearScheduleSubscriptions();
+        state.lockedGroupId = groupId;
+        state.appointments = [];
+        state.allCustomers = [];
+        refreshAllViews();
+        if (!alreadyLocked) {
+          showToast('Bạn đang bị Trưởng/Phó nhóm khóa quyền xem lịch trong nhóm này.', 'error');
+        }
+        return;
+      }
       if (result.status === 'user-disabled') {
         showToast('Tài khoản của bạn đã bị tạm khoá.', 'error');
         return;
@@ -870,6 +1313,19 @@ async function handleSyncPermissionError(err, fallbackPrefix, groupId, uid) {
     }
   })();
   return syncPermRecoveryPromise;
+}
+
+function clearScheduleSubscriptions() {
+  if (state.unsubAppointments) {
+    state.unsubAppointments();
+    state.unsubAppointments = null;
+  }
+  if (state.unsubAllCustomers) {
+    state.unsubAllCustomers();
+    state.unsubAllCustomers = null;
+  }
+  state.allCustomers = [];
+  stopWeekHintSubscription();
 }
 
 function clearSubscriptions() {
@@ -890,14 +1346,20 @@ function clearSubscriptions() {
 }
 
 function openNewAppointmentModal(presetDate = null, presetHour = null) {
-  if (!state.currentUser?.groupId) {
+  if (!state.currentUser?.groupId && !(state.currentUser?.groups?.length)) {
     showToast('Vui lòng tạo nhóm hoặc nhập mã mời trước khi đặt lịch.', 'error');
     openModal('group-setup-modal');
     return;
   }
+  if (state.lockedGroupId && state.lockedGroupId === state.currentUser?.groupId && state.viewScopeId !== 'ALL_MY_GROUPS') {
+    showToast('Bạn đang bị Trưởng/Phó nhóm khóa quyền xem và đặt lịch trong nhóm này.', 'error');
+    return;
+  }
   document.getElementById('appt-modal-title').textContent = 'Đặt lịch mới';
   document.getElementById('appt-submit-btn').textContent = 'Lưu lịch';
-  document.getElementById('appt-id').value = '';
+  const apptIdEl = document.getElementById('appt-id');
+  apptIdEl.value = '';
+  delete apptIdEl.dataset.groupId;
   document.getElementById('appt-customer-name').value = '';
   document.getElementById('appt-customer-phone').value = '';
   document.getElementById('appt-service').value = '';
@@ -916,6 +1378,23 @@ function openNewAppointmentModal(presetDate = null, presetHour = null) {
   document.getElementById('appt-end-time').value = `${String(endHour).padStart(2, '0')}:00`;
   document.getElementById('appt-form-error').classList.add('hidden');
 
+  const isAllMode = state.viewScopeId === 'ALL_MY_GROUPS' && (state.currentUser.groups?.length || 0) > 1;
+  const groupWrap = document.getElementById('appt-group-wrap');
+  const groupSelect = document.getElementById('appt-group-select');
+  if (groupWrap && groupSelect) {
+    groupWrap.classList.toggle('hidden', !isAllMode);
+    if (isAllMode) {
+      groupSelect.innerHTML = '';
+      for (const g of state.currentUser.groups) {
+        const opt = document.createElement('option');
+        opt.value = g.groupId;
+        opt.textContent = g.groupName || g.groupId;
+        groupSelect.appendChild(opt);
+      }
+      groupSelect.value = state.currentUser.groupId;
+    }
+  }
+
   populateAssigneeSelect(state.users, state.currentUser, state.currentUser.uid);
   openModal('appointment-modal');
 }
@@ -925,7 +1404,8 @@ function openEditAppointmentModal(appt) {
     showToast('Lịch đã huỷ chỉ có thể xem lại.', 'error');
     return;
   }
-  const canModify = state.currentUser.role === 'leader' || appt.assigneeId === state.currentUser.uid;
+  const roleInApptGroup = getUserRoleInGroup(state.currentUser, appt.groupId);
+  const canModify = roleInApptGroup === 'leader' || appt.assigneeId === state.currentUser.uid;
   if (!canModify) {
     showToast('Bạn chỉ có quyền sửa lịch do mình phụ trách.', 'error');
     return;
@@ -933,7 +1413,10 @@ function openEditAppointmentModal(appt) {
 
   document.getElementById('appt-modal-title').textContent = 'Cập nhật lịch hẹn';
   document.getElementById('appt-submit-btn').textContent = 'Lưu thay đổi';
-  document.getElementById('appt-id').value = appt.id;
+  const apptIdEl = document.getElementById('appt-id');
+  apptIdEl.value = appt.id;
+  apptIdEl.dataset.groupId = appt.groupId || state.currentUser.groupId;
+  document.getElementById('appt-group-wrap')?.classList.add('hidden');
   document.getElementById('appt-customer-name').value = appt.customerName || '';
   document.getElementById('appt-customer-phone').value = appt.customerPhone || '';
   document.getElementById('appt-service').value = appt.service || '';
@@ -949,17 +1432,21 @@ function openEditAppointmentModal(appt) {
     suggestBox.innerHTML = '';
   }
 
-  populateAssigneeSelect(state.users, state.currentUser, appt.assigneeId);
+  const actorForAppt = { ...state.currentUser, groupId: appt.groupId, role: roleInApptGroup };
+  populateAssigneeSelect(state.users, actorForAppt, appt.assigneeId);
   openModal('appointment-modal');
 }
 
 function openCancelAppointmentModal(appt) {
-  const canModify = state.currentUser.role === 'leader' || appt.assigneeId === state.currentUser.uid;
+  const roleInApptGroup = getUserRoleInGroup(state.currentUser, appt.groupId);
+  const canModify = roleInApptGroup === 'leader' || appt.assigneeId === state.currentUser.uid;
   if (!canModify) {
     showToast('Bạn chỉ có quyền huỷ lịch của mình.', 'error');
     return;
   }
-  document.getElementById('cancel-appt-id').value = appt.id;
+  const cancelIdEl = document.getElementById('cancel-appt-id');
+  cancelIdEl.value = appt.id;
+  cancelIdEl.dataset.groupId = appt.groupId || state.currentUser.groupId;
   document.getElementById('cancel-reason').value = '';
   document.getElementById('cancel-form-error').classList.add('hidden');
   openModal('cancel-modal');
@@ -994,19 +1481,18 @@ function bindEvents() {
       qrMediaStream = null;
     }
     activeQrBoxId = '';
-    ['qr-camera-video', 'team-qr-camera-video'].forEach((vid) => {
-      const el = document.getElementById(vid);
-      if (el) el.srcObject = null;
-    });
-    ['qr-scanner-box', 'team-qr-scanner-box'].forEach((bid) => {
-      document.getElementById(bid)?.classList.add('hidden');
-    });
+    const vid = document.getElementById('qr-camera-video');
+    if (vid) vid.srcObject = null;
+    const directVid = document.getElementById('qr-direct-video');
+    if (directVid) directVid.srcObject = null;
+    document.getElementById('qr-scanner-box')?.classList.add('hidden');
+    document.getElementById('qr-direct-box')?.classList.add('hidden');
   };
 
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const targetId = btn.getAttribute('data-close-modal');
-      if (targetId === 'group-setup-modal' || targetId === 'team-modal') stopQrCamera();
+      if (targetId === 'group-setup-modal' || targetId === 'qr-scan-modal') stopQrCamera();
       closeModal(targetId);
     });
   });
@@ -1014,7 +1500,7 @@ function bindEvents() {
     backdrop.addEventListener('click', (e) => {
       if (backdrop.dataset.locked === '1') return;
       if (e.target === backdrop) {
-        if (backdrop.id === 'group-setup-modal' || backdrop.id === 'team-modal') stopQrCamera();
+        if (backdrop.id === 'group-setup-modal' || backdrop.id === 'qr-scan-modal') stopQrCamera();
         closeModal(backdrop.id);
       }
     });
@@ -1359,6 +1845,7 @@ function bindEvents() {
   // Đăng xuất
   document.getElementById('btn-logout').addEventListener('click', async () => {
     clearSubscriptions();
+    clearGroupMetaSubscription();
     clearHolidayDecorations();
     initOneSignalForUser(null);
     await logoutUser();
@@ -1382,32 +1869,19 @@ function bindEvents() {
     }
   };
 
-  avatarInputEl.addEventListener('change', (e) => {
+  avatarInputEl.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const size = 160;
-        const canvas = document.createElement('canvas');
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d');
-        const minSide = Math.min(img.width, img.height);
-        const sx = (img.width - minSide) / 2;
-        const sy = (img.height - minSide) / 2;
-        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-        pendingAvatarUrl = canvas.toDataURL('image/jpeg', 0.8);
-        renderProfileAvatarPreview(
-          pendingAvatarUrl,
-          document.getElementById('profile-name').value,
-          document.getElementById('profile-color').value
-        );
-      };
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
+    try {
+      pendingAvatarUrl = await compressImageToSquareDataUrl(file, 160, 0.8);
+      renderProfileAvatarPreview(
+        pendingAvatarUrl,
+        document.getElementById('profile-name').value,
+        document.getElementById('profile-color').value
+      );
+    } catch (err) {
+      showToast(err?.message || 'Không đọc được ảnh.', 'error');
+    }
   });
 
   document.getElementById('btn-remove-avatar').addEventListener('click', () => {
@@ -1477,7 +1951,7 @@ function bindEvents() {
     const previewEmail = document.getElementById('profile-preview-email');
     if (previewEmail) previewEmail.textContent = state.currentUser.email || '';
     const roleBadge = document.getElementById('profile-role-badge');
-    if (roleBadge) roleBadge.textContent = state.currentUser.role === 'leader' ? 'Trưởng nhóm' : 'Thành viên';
+    if (roleBadge) roleBadge.textContent = formatRoleLabel(state.currentUser.role);
     renderProfileAvatarPreview(
       state.currentUser.avatarUrl,
       state.currentUser.name,
@@ -2076,7 +2550,19 @@ function bindEvents() {
     errEl.classList.add('hidden');
     submitBtn.disabled = true;
 
-    const apptId = document.getElementById('appt-id').value;
+    const apptIdEl = document.getElementById('appt-id');
+    const apptId = apptIdEl.value;
+    const isAllMode = state.viewScopeId === 'ALL_MY_GROUPS' && (state.currentUser.groups?.length || 0) > 1;
+    const targetGroupId = apptId
+      ? (apptIdEl.dataset.groupId || state.currentUser.groupId)
+      : isAllMode
+        ? (document.getElementById('appt-group-select')?.value || state.currentUser.groupId)
+        : state.currentUser.groupId;
+    const targetActor = {
+      ...state.currentUser,
+      groupId: targetGroupId,
+      role: getUserRoleInGroup(state.currentUser, targetGroupId)
+    };
     const rawPrice = document.getElementById('appt-price').value.trim().replace(/,/g, '');
     const payload = {
       assigneeId: document.getElementById('appt-assignee').value,
@@ -2091,15 +2577,104 @@ function bindEvents() {
     };
 
     try {
-      if (apptId) {
-        await updateAppointment(apptId, payload, state.currentUser);
-        showToast('Đã cập nhật lịch hẹn', 'success');
-      } else {
-        const appointmentId = await createAppointment(payload, state.currentUser);
-        showToast('Đã đặt lịch thành công', 'success');
-        void notifyGroupViaWorker('new', { appointmentId });
+      const toMin = (hhmm) => {
+        const [hh, mm] = String(hhmm || '').split(':').map(Number);
+        return Number.isFinite(hh) && Number.isFinite(mm) ? hh * 60 + mm : null;
+      };
+      const sMin = toMin(payload.startTime);
+      const eMin = toMin(payload.endTime);
+      const otherGroupIds = (state.currentUser.groupIds || []).filter((g) => g && g !== targetGroupId);
+      let allowCrossGroupOverlap = false;
+      if (sMin !== null && eMin !== null && eMin > sMin && payload.assigneeId === state.currentUser.uid && otherGroupIds.length > 0) {
+        const gMap = getGroupNamesMap(state.currentUser);
+        const { conflicts, failedGroups } = await findCrossGroupConflicts({
+          assigneeId: payload.assigneeId,
+          date: payload.date,
+          startMin: sMin,
+          endMin: eMin,
+          excludeGroupId: targetGroupId,
+          excludeApptId: apptId,
+          otherGroupIds
+        });
+        if (conflicts.length > 0) {
+          const desc = conflicts
+            .map((c) => `• ${gMap.get(c.groupId) || c.groupId}: ${c.startTime}–${c.endTime} (${c.customerName})`)
+            .join('\n');
+          const failNote = failedGroups.length > 0
+            ? `\n\nLưu ý: chưa kiểm tra được nhóm: ${failedGroups.map((f) => gMap.get(f.groupId) || f.groupId).join(', ')}.`
+            : '';
+          const ok = await askConfirm(
+            'Trùng lịch ở nhóm khác',
+            `Khung giờ này trùng với lịch của bạn tại nhóm khác:\n${desc}${failNote}\n\nBạn vẫn muốn lưu lịch này chứ?`,
+            'Vẫn lưu lịch'
+          );
+          if (!ok) {
+            submitBtn.disabled = false;
+            return;
+          }
+          allowCrossGroupOverlap = true;
+        } else if (failedGroups.length > 0) {
+          const failNames = failedGroups.map((f) => `${gMap.get(f.groupId) || f.groupId} (${f.error})`).join(', ');
+          const ok = await askConfirm(
+            'Không kiểm tra được trùng lịch',
+            `Không thể kiểm tra lịch ở nhóm khác (${failNames}). Có thể xảy ra trùng giờ nếu bạn đặt lịch lúc này.\n\nBạn vẫn muốn tiếp tục lưu lịch chứ?`,
+            'Vẫn lưu lịch'
+          );
+          if (!ok) {
+            submitBtn.disabled = false;
+            return;
+          }
+          allowCrossGroupOverlap = true;
+        }
       }
-      document.getElementById('appt-id').value = '';
+
+      const saveWithOptions = async (allowOverlap) => {
+        const txOpts = { otherGroupIds, allowCrossGroupOverlap: allowOverlap };
+        if (apptId) {
+          await updateAppointment(apptId, payload, targetActor, txOpts);
+          showToast('Đã cập nhật lịch hẹn', 'success');
+        } else {
+          const appointmentId = await createAppointment(payload, targetActor, txOpts);
+          showToast('Đã đặt lịch thành công', 'success');
+          void notifyGroupViaWorker('new', { appointmentId, groupId: targetGroupId });
+        }
+      };
+
+      try {
+        await saveWithOptions(allowCrossGroupOverlap);
+      } catch (txErr) {
+        if (txErr?.code === 'cross-group-conflict') {
+          const gMap = getGroupNamesMap(state.currentUser);
+          const names = (txErr.conflictGroupIds || []).map((id) => gMap.get(id) || id).join(', ');
+          const ok = await askConfirm(
+            'Phát hiện trùng lịch đồng thời ở nhóm khác',
+            `Trong lúc bạn lưu, hệ thống phát hiện khung giờ này vừa bị trùng với lịch ở nhóm: ${names}.\n\nBạn vẫn muốn lưu lịch này chứ?`,
+            'Vẫn lưu lịch'
+          );
+          if (!ok) {
+            submitBtn.disabled = false;
+            return;
+          }
+          await saveWithOptions(true);
+        } else if (txErr?.code === 'cross-group-check-failed') {
+          const gMap = getGroupNamesMap(state.currentUser);
+          const names = (txErr.failedGroupIds || []).map((id) => gMap.get(id) || id).join(', ');
+          const ok = await askConfirm(
+            'Không kiểm tra được trùng lịch ở nhóm khác',
+            `Không thể xác thực lịch trống ở nhóm (${names}) ngay tại thời điểm lưu.\n\nBạn vẫn muốn lưu lịch này chứ?`,
+            'Vẫn lưu lịch'
+          );
+          if (!ok) {
+            submitBtn.disabled = false;
+            return;
+          }
+          await saveWithOptions(true);
+        } else {
+          throw txErr;
+        }
+      }
+      apptIdEl.value = '';
+      delete apptIdEl.dataset.groupId;
       state.selectedDate = payload.date;
       const [y, m] = payload.date.split('-').map(Number);
       if (y && m && (y !== state.viewYear || m !== state.viewMonth)) {
@@ -2121,16 +2696,53 @@ function bindEvents() {
     e.preventDefault();
     const errEl = document.getElementById('cancel-form-error');
     errEl.classList.add('hidden');
-    const apptId = document.getElementById('cancel-appt-id').value;
+    const cancelIdEl = document.getElementById('cancel-appt-id');
+    const apptId = cancelIdEl.value;
+    const cancelGroupId = cancelIdEl.dataset.groupId || state.currentUser.groupId;
+    const cancelActor = {
+      ...state.currentUser,
+      groupId: cancelGroupId,
+      role: getUserRoleInGroup(state.currentUser, cancelGroupId)
+    };
     const reason = document.getElementById('cancel-reason').value;
     try {
-      await cancelAppointment(apptId, reason, state.currentUser);
+      await cancelAppointment(apptId, reason, cancelActor);
       closeModal('cancel-modal');
       showToast('Đã huỷ lịch hẹn', 'success');
-      void notifyGroupViaWorker('cancelled', { appointmentId: apptId });
+      void notifyGroupViaWorker('cancelled', { appointmentId: apptId, groupId: cancelGroupId });
     } catch (err) {
       errEl.textContent = err.message || 'Không thể huỷ lịch hẹn.';
       errEl.classList.remove('hidden');
+    }
+  });
+
+  // Xóa vĩnh viễn lịch hẹn (Trưởng nhóm)
+  document.addEventListener('delete-appointment', async (e) => {
+    const appt = e.detail;
+    if (!appt?.id || !state.currentUser?.uid) return;
+    const deleteGroupId = appt.groupId || state.currentUser.groupId;
+    const roleInGroup = getUserRoleInGroup(state.currentUser, deleteGroupId);
+    if (roleInGroup !== 'leader') {
+      showToast('Chỉ trưởng nhóm mới được xóa vĩnh viễn lịch hẹn.', 'error');
+      return;
+    }
+    const ok = await askConfirm(
+      'Xóa vĩnh viễn lịch hẹn',
+      `Bạn có chắc muốn xóa hẳn lịch "${appt.customerName || 'khách'}" (${appt.startTime}–${appt.endTime}, ${appt.date}) khỏi hệ thống? Thao tác này không thể hoàn tác.`,
+      'Xóa lịch'
+    );
+    if (!ok) return;
+    try {
+      const deleteActor = {
+        ...state.currentUser,
+        groupId: deleteGroupId,
+        role: roleInGroup
+      };
+      await deleteAppointment(appt.id, deleteActor);
+      closeModal('detail-modal');
+      showToast('Đã xóa lịch hẹn', 'success');
+    } catch (err) {
+      showToast(err?.message || 'Không thể xóa lịch hẹn.', 'error');
     }
   });
 
@@ -2152,7 +2764,6 @@ function bindEvents() {
     listSection?.classList.toggle('hidden', !isList);
     qrSection?.classList.toggle('hidden', !isQr);
     createSection?.classList.toggle('hidden', !isCreate);
-    if (!isQr) stopQrCamera();
     if (isQr) renderTeamQrPreview();
   };
   tabListBtn?.addEventListener('click', () => switchTeamTab('list'));
@@ -2164,23 +2775,240 @@ function bindEvents() {
     renderTeamMembersList(state.users, state.currentUser, handleUpdateMember, e.target.value || '', handleRemoveMember);
   });
 
-  document.getElementById('btn-team-manage').addEventListener('click', () => {
-    if (!state.currentUser?.groupId) {
+  const openGroupSwitcher = () => {
+    if (!state.currentUser) return;
+    renderGroupSwitcherModal(
+      state.currentUser,
+      state.viewScopeId || state.currentUser.groupId,
+      (nextScope) => { void switchActiveScope(nextScope); },
+      state.groupMetaMap
+    );
+    openModal('group-switcher-modal');
+  };
+
+  document.getElementById('btn-group-switcher')?.addEventListener('click', openGroupSwitcher);
+  document.getElementById('btn-locked-switch-group')?.addEventListener('click', openGroupSwitcher);
+  document.getElementById('btn-locked-retry')?.addEventListener('click', () => {
+    void startRealtimeData();
+  });
+  document.getElementById('btn-switcher-scan-qr')?.addEventListener('click', () => {
+    closeModal('group-switcher-modal');
+    document.getElementById('qr-direct-error')?.classList.add('hidden');
+    openModal('qr-scan-modal');
+    void startQrCameraInto({
+      boxId: 'qr-direct-box',
+      videoId: 'qr-direct-video',
+      errEl: document.getElementById('qr-direct-error'),
+      onDecoded: (decoded) => submitDecodedQrInvite(decoded)
+    });
+  });
+
+  document.getElementById('btn-qr-direct-pick-file')?.addEventListener('click', () => {
+    document.getElementById('qr-file-input')?.click();
+  });
+
+  document.getElementById('btn-qr-direct-to-manual')?.addEventListener('click', () => {
+    stopQrCamera();
+    closeModal('qr-scan-modal');
+    switchSetupMode('join');
+    document.getElementById('setup-invite-code').value = '';
+    document.getElementById('setup-group-name').value = '';
+    document.getElementById('group-setup-error').classList.add('hidden');
+    openModal('group-setup-modal');
+  });
+
+  document.getElementById('btn-switcher-add-group')?.addEventListener('click', () => {
+    closeModal('group-switcher-modal');
+    switchSetupMode('join');
+    document.getElementById('setup-invite-code').value = '';
+    document.getElementById('setup-group-name').value = '';
+    document.getElementById('group-setup-error').classList.add('hidden');
+    openModal('group-setup-modal');
+  });
+
+  document.getElementById('btn-switcher-create-group')?.addEventListener('click', () => {
+    closeModal('group-switcher-modal');
+    switchSetupMode('create');
+    document.getElementById('setup-invite-code').value = '';
+    document.getElementById('setup-group-name').value = '';
+    document.getElementById('group-setup-error').classList.add('hidden');
+    openModal('group-setup-modal');
+  });
+
+  let draftGroupAvatar = { avatarUrl: '', color: '#db2777', icon: '' };
+
+  const renderTeamAvatarPreview = (metaObj, groupNameText = '') => {
+    const avEl = document.getElementById('team-group-avatar');
+    if (!avEl) return;
+    const rendered = createGroupAvatar(metaObj, 'avatar-md', groupNameText || state.currentUser?.groupName || 'N');
+    avEl.className = rendered.className;
+    avEl.style.backgroundColor = rendered.style.backgroundColor;
+    avEl.replaceChildren(...rendered.childNodes);
+  };
+
+  const syncTeamEditorSelections = () => {
+    document.getElementById('team-icon-presets')?.querySelectorAll('.group-icon-chip').forEach((chip) => {
+      chip.classList.toggle('active', (chip.getAttribute('data-group-icon') || '') === (draftGroupAvatar.icon || ''));
+    });
+    const colInput = document.getElementById('team-group-color');
+    if (colInput) colInput.value = draftGroupAvatar.color || '#db2777';
+  };
+
+  const openTeamModal = (defaultTab = 'list') => {
+    if (!state.currentUser?.groupId && !(state.currentUser?.groups?.length)) {
       document.getElementById('group-setup-error').classList.add('hidden');
       openModal('group-setup-modal');
       return;
     }
+    if (state.viewScopeId === 'ALL_MY_GROUPS') {
+      openGroupSwitcher();
+      return;
+    }
+    const gid = state.currentUser.groupId;
+    const meta = state.groupMetaMap?.get(gid) || null;
+    const gName = meta?.name || state.currentUser?.groupName || 'Nhóm của bạn';
+    draftGroupAvatar = {
+      avatarUrl: meta?.avatarUrl || '',
+      color: meta?.color || '#db2777',
+      icon: meta?.icon || ''
+    };
     document.getElementById('create-member-error').classList.add('hidden');
     document.getElementById('team-search-input').value = '';
-    document.getElementById('team-group-name').textContent = state.currentUser?.groupName || 'Nhóm của bạn';
-    document.getElementById('team-invite-code').textContent = state.currentUser?.groupId || '---';
+    document.getElementById('team-rename-box')?.classList.add('hidden');
+    document.getElementById('team-avatar-editor')?.classList.add('hidden');
+    document.getElementById('team-group-name').textContent = gName;
+    document.getElementById('team-invite-code').textContent = gid || '---';
+    renderTeamAvatarPreview(draftGroupAvatar, gName);
+    syncTeamEditorSelections();
     renderTeamQrPreview();
-    switchTeamTab('list');
+    switchTeamTab(defaultTab);
     const isLeader = state.currentUser?.role === 'leader';
+    document.getElementById('team-avatar-cam-badge')?.classList.toggle('hidden', !isLeader);
+    document.getElementById('team-group-avatar-btn')?.classList.toggle('is-readonly', !isLeader);
+    document.getElementById('btn-rename-group')?.classList.toggle('hidden', !isLeader);
     document.getElementById('btn-leave-group')?.classList.toggle('hidden', isLeader);
     document.getElementById('btn-disband-group')?.classList.toggle('hidden', !isLeader);
     renderTeamMembersList(state.users, state.currentUser, handleUpdateMember, '', handleRemoveMember);
     openModal('team-modal');
+  };
+
+  document.getElementById('team-group-avatar-btn')?.addEventListener('click', () => {
+    if (state.currentUser?.role !== 'leader') return;
+    const editor = document.getElementById('team-avatar-editor');
+    if (!editor) return;
+    editor.classList.toggle('hidden');
+  });
+
+  document.getElementById('btn-team-avatar-cancel')?.addEventListener('click', () => {
+    const gid = state.currentUser?.groupId;
+    const meta = gid ? state.groupMetaMap?.get(gid) : null;
+    draftGroupAvatar = {
+      avatarUrl: meta?.avatarUrl || '',
+      color: meta?.color || '#db2777',
+      icon: meta?.icon || ''
+    };
+    renderTeamAvatarPreview(draftGroupAvatar, meta?.name || state.currentUser?.groupName || 'N');
+    syncTeamEditorSelections();
+    document.getElementById('team-avatar-editor')?.classList.add('hidden');
+  });
+
+  document.getElementById('team-avatar-input')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      draftGroupAvatar.avatarUrl = await compressImageToSquareDataUrl(file, 160, 0.8);
+      renderTeamAvatarPreview(draftGroupAvatar);
+    } catch (err) {
+      showToast(err?.message || 'Không đọc được file ảnh.', 'error');
+    }
+  });
+
+  document.getElementById('btn-team-avatar-clear')?.addEventListener('click', () => {
+    draftGroupAvatar.avatarUrl = '';
+    renderTeamAvatarPreview(draftGroupAvatar);
+  });
+
+  document.getElementById('team-icon-presets')?.querySelectorAll('.group-icon-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      draftGroupAvatar.icon = chip.getAttribute('data-group-icon') || '';
+      draftGroupAvatar.avatarUrl = '';
+      syncTeamEditorSelections();
+      renderTeamAvatarPreview(draftGroupAvatar);
+    });
+  });
+
+  document.getElementById('team-color-swatches')?.querySelectorAll('.color-swatch').forEach((swatch) => {
+    swatch.addEventListener('click', () => {
+      const col = swatch.getAttribute('data-color');
+      if (!col) return;
+      draftGroupAvatar.color = col;
+      syncTeamEditorSelections();
+      renderTeamAvatarPreview(draftGroupAvatar);
+    });
+  });
+
+  document.getElementById('team-group-color')?.addEventListener('input', (e) => {
+    draftGroupAvatar.color = e.target.value || '#db2777';
+    renderTeamAvatarPreview(draftGroupAvatar);
+  });
+
+  document.getElementById('btn-team-avatar-save')?.addEventListener('click', async () => {
+    const user = state.currentUser;
+    const btn = document.getElementById('btn-team-avatar-save');
+    if (!user?.groupId || user.role !== 'leader') return;
+    btn.disabled = true;
+    try {
+      await updateGroupAppearance(user.groupId, draftGroupAvatar);
+      document.getElementById('team-avatar-editor')?.classList.add('hidden');
+      showToast('Đã lưu avatar nhóm.', 'success');
+    } catch (err) {
+      const msg = err?.code === 'permission-denied'
+        ? 'Firebase từ chối lưu avatar nhóm (permission-denied). Hãy Publish firestore.rules mới lên Firebase Console.'
+        : (err?.message || 'Không thể lưu avatar nhóm.');
+      showToast(msg, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('btn-team-manage').addEventListener('click', () => openTeamModal('list'));
+
+  document.getElementById('btn-rename-group')?.addEventListener('click', () => {
+    const box = document.getElementById('team-rename-box');
+    const inp = document.getElementById('team-rename-input');
+    if (!box || !inp) return;
+    inp.value = state.currentUser?.groupName || '';
+    box.classList.toggle('hidden');
+    if (!box.classList.contains('hidden')) inp.focus();
+  });
+
+  document.getElementById('btn-cancel-rename')?.addEventListener('click', () => {
+    document.getElementById('team-rename-box')?.classList.add('hidden');
+  });
+
+  document.getElementById('btn-save-rename')?.addEventListener('click', async () => {
+    const user = state.currentUser;
+    const inp = document.getElementById('team-rename-input');
+    const btn = document.getElementById('btn-save-rename');
+    if (!user?.groupId || !inp || user.role !== 'leader') return;
+    const nextName = inp.value.trim();
+    if (!nextName) {
+      showToast('Vui lòng nhập tên nhóm mới.', 'error');
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const updated = await renameGroup(user.groupId, nextName);
+      document.getElementById('team-group-name').textContent = updated;
+      document.getElementById('team-rename-box')?.classList.add('hidden');
+      renderTeamQrPreview();
+      showToast(`Đã đổi tên nhóm thành "${updated}".`, 'success');
+    } catch (err) {
+      showToast(err.message || 'Không thể đổi tên nhóm.', 'error');
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   function askConfirm(title, message, okLabel = 'Xác nhận') {
@@ -2198,26 +3026,44 @@ function bindEvents() {
       if (msgEl) msgEl.textContent = message;
       okBtn.textContent = okLabel;
 
+      const closeX = modal.querySelector('[data-close-modal="confirm-modal"]');
       const cleanup = (result) => {
         okBtn.removeEventListener('click', onOk);
         cancelBtn.removeEventListener('click', onCancel);
+        closeX?.removeEventListener('click', onCancel);
+        modal.removeEventListener('click', onBackdrop);
         closeModal('confirm-modal');
         resolve(result);
       };
       const onOk = () => cleanup(true);
       const onCancel = () => cleanup(false);
+      const onBackdrop = (ev) => {
+        if (ev.target === modal) cleanup(false);
+      };
       okBtn.addEventListener('click', onOk);
       cancelBtn.addEventListener('click', onCancel);
+      closeX?.addEventListener('click', onCancel);
+      modal.addEventListener('click', onBackdrop);
       openModal('confirm-modal');
     });
   }
 
   async function handleRemoveMember(member) {
-    if (!member?.uid) return;
+    if (!member?.uid || !state.currentUser?.groupId) return;
+    const myRole = state.currentUser.role;
+    if (myRole !== 'leader' && myRole !== 'deputy') {
+      showToast('Bạn không có quyền xóa thành viên.', 'error');
+      return;
+    }
+    if (member.uid === state.currentUser.uid) return;
+    if (myRole === 'deputy' && (member.role === 'leader' || member.role === 'deputy')) {
+      showToast('Phó nhóm chỉ được xóa Thành viên.', 'error');
+      return;
+    }
     const ok = await askConfirm('Xóa thành viên', `Bạn có chắc muốn xóa "${member.name}" khỏi nhóm?`, 'Xóa');
     if (!ok) return;
     try {
-      await removeMemberFromGroup(member.uid);
+      await removeMemberFromGroup(member.uid, state.currentUser.groupId);
       showToast(`Đã xóa ${member.name} khỏi nhóm.`, 'success');
     } catch (err) {
       showToast(err.message || 'Không thể xóa thành viên.', 'error');
@@ -2229,12 +3075,15 @@ function bindEvents() {
     if (!user?.uid || !user?.groupId) return;
     const ok = await askConfirm('Rời nhóm', `Bạn có chắc muốn rời khỏi nhóm "${user.groupName || user.groupId}"?`, 'Rời nhóm');
     if (!ok) return;
+    const leavingGroupId = user.groupId;
     try {
-      await notifyGroupViaWorker('left', {});
-      await leaveGroup(user.uid);
+      const res = await callGroupActionViaWorker('leave-group', { groupId: leavingGroupId });
+      if (res.fallback) {
+        await leaveGroup(user.uid, leavingGroupId);
+      }
+      saveSelectedScope(user.uid, '');
       closeModal('team-modal');
       clearSubscriptions();
-      initOneSignalForUser(null);
       showToast('Đã rời nhóm.', 'success');
     } catch (err) {
       showToast(err.message || 'Không thể rời nhóm.', 'error');
@@ -2250,12 +3099,15 @@ function bindEvents() {
       'Giải tán'
     );
     if (!ok) return;
+    const targetGroupId = user.groupId;
     try {
-      await notifyGroupViaWorker('disbanded', {});
-      await disbandGroup(user.groupId, state.users);
+      const res = await callGroupActionViaWorker('disband-group', { groupId: targetGroupId });
+      if (res.fallback) {
+        await disbandGroup(targetGroupId);
+      }
+      saveSelectedScope(user.uid, '');
       closeModal('team-modal');
       clearSubscriptions();
-      initOneSignalForUser(null);
       showToast('Đã giải tán nhóm.', 'success');
     } catch (err) {
       showToast(err.message || 'Không thể giải tán nhóm.', 'error');
@@ -2359,9 +3211,11 @@ function bindEvents() {
   const submitDecodedQrInvite = (rawText) => {
     const code = extractInviteFromInput(rawText);
     if (!code) return false;
+    switchSetupMode('join');
     const codeInput = document.getElementById('setup-invite-code');
     if (codeInput) codeInput.value = code;
     stopQrCamera();
+    closeModal('qr-scan-modal');
     showToast(`Đã nhận mã nhóm ${code}, đang tham gia...`, 'info');
     document.getElementById('group-setup-form')?.requestSubmit();
     return true;
@@ -2414,7 +3268,8 @@ function bindEvents() {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const errEl = document.getElementById('group-setup-error');
+    const isDirectScanOpen = !document.getElementById('qr-scan-modal')?.classList.contains('hidden');
+    const errEl = document.getElementById(isDirectScanOpen ? 'qr-direct-error' : 'group-setup-error');
     errEl?.classList.add('hidden');
     try {
       const img = new Image();
@@ -2450,7 +3305,13 @@ function bindEvents() {
     const box = document.getElementById(boxId);
     const videoEl = document.getElementById(videoId);
     if (!navigator.mediaDevices?.getUserMedia || !videoEl || !box) {
-      showToast('Thiết bị không mở được camera trực tiếp. Hãy dùng "Chọn ảnh QR" hoặc nhập mã.', 'info');
+      const msg = 'Thiết bị không mở được camera trực tiếp. Hãy dùng "Chọn ảnh" hoặc "Nhập mã".';
+      if (errEl) {
+        errEl.textContent = msg;
+        errEl.classList.remove('hidden');
+      } else {
+        showToast(msg, 'info');
+      }
       return;
     }
     try {
@@ -2476,12 +3337,17 @@ function bindEvents() {
       qrScanTimer = setTimeout(scanLoop, 300);
     } catch (_) {
       stopQrCamera();
-      showToast('Không có quyền camera hoặc thiết bị chặn camera.', 'error');
+      const msg = 'Không mở được camera (thiết bị chưa cấp quyền hoặc không có camera). Hãy dùng "Chọn ảnh" hoặc "Nhập mã".';
+      if (errEl) {
+        errEl.textContent = msg;
+        errEl.classList.remove('hidden');
+      } else {
+        showToast('Không có quyền camera hoặc thiết bị chặn camera.', 'error');
+      }
     }
   };
 
   document.getElementById('btn-stop-qr-camera')?.addEventListener('click', stopQrCamera);
-  document.getElementById('btn-team-stop-qr')?.addEventListener('click', stopQrCamera);
 
   document.getElementById('btn-scan-qr-camera')?.addEventListener('click', () => {
     void startQrCameraInto({
@@ -2489,50 +3355,6 @@ function bindEvents() {
       videoId: 'qr-camera-video',
       errEl: document.getElementById('group-setup-error'),
       onDecoded: (decoded) => submitDecodedQrInvite(decoded)
-    });
-  });
-
-  document.getElementById('btn-team-scan-qr')?.addEventListener('click', () => {
-    void startQrCameraInto({
-      boxId: 'team-qr-scanner-box',
-      videoId: 'team-qr-camera-video',
-      onDecoded: async (decoded) => {
-        const code = extractInviteFromInput(decoded);
-        if (!code) return false;
-        stopQrCamera();
-        const user = state.currentUser;
-        if (!user?.uid) return true;
-        if (user.groupId && user.groupId.toUpperCase() === code) {
-          showToast(`Bạn đang ở trong nhóm "${user.groupName || code}" rồi.`, 'info');
-          return true;
-        }
-        if (user.groupId && user.role === 'leader') {
-          showToast('Bạn đang là Trưởng nhóm hiện tại. Hãy giải tán nhóm trước khi chuyển sang nhóm khác.', 'error');
-          return true;
-        }
-        try {
-          const target = await verifyInviteCode(code);
-          if (user.groupId) {
-            const ok = await askConfirm(
-              'Chuyển sang nhóm mới?',
-              `Bạn có muốn rời nhóm "${user.groupName || user.groupId}" để tham gia nhóm "${target.groupName}"?`,
-              'Tham gia'
-            );
-            if (!ok) return true;
-            try {
-              await notifyGroupViaWorker('left', {});
-            } catch (_) {}
-            await leaveGroup(user.uid);
-          }
-          const info = await assignGroupToCurrentUser({ uid: user.uid, mode: 'join', inviteCode: target.groupId });
-          void notifyGroupViaWorker('joined', {});
-          closeModal('team-modal');
-          showToast(`Đã tham gia nhóm ${info.groupName}!`, 'success');
-        } catch (err) {
-          showToast(err.message || 'Không thể tham gia nhóm từ mã QR này.', 'error');
-        }
-        return true;
-      }
     });
   });
 
@@ -2560,23 +3382,61 @@ function bindEvents() {
     btn.textContent = 'Đang xử lý...';
 
     try {
+      const rawGroupName = document.getElementById('setup-group-name').value.trim();
+      if (setupGroupMode === 'create' && rawGroupName) {
+        const dup = (state.currentUser?.groups || []).find(
+          (g) => (g.groupName || '').trim().toLowerCase() === rawGroupName.toLowerCase()
+        );
+        if (dup) {
+          const ok = await askConfirm(
+            'Tên nhóm bị trùng',
+            `Bạn đã có nhóm tên "${dup.groupName}". Bạn vẫn muốn tạo thêm một nhóm mới trùng tên này?`,
+            'Vẫn tạo'
+          );
+          if (!ok) {
+            btn.disabled = false;
+            btn.textContent = 'Xác nhận';
+            return;
+          }
+        }
+      }
       const info = await assignGroupToCurrentUser({
         uid: state.currentUser.uid,
         mode: setupGroupMode,
-        groupName: document.getElementById('setup-group-name').value,
+        groupName: rawGroupName,
         inviteCode: document.getElementById('setup-invite-code').value
       });
+      saveSelectedScope(state.currentUser.uid, info.groupId);
+      state.viewScopeId = info.groupId;
       stopQrCamera();
       savePendingInvite('');
       cleanInviteQueryParam();
       syncLoginInviteBanner();
       closeModal('group-setup-modal');
-      if (setupGroupMode === 'join') void notifyGroupViaWorker('joined', {});
-      showToast(`Đã vào nhóm ${info.groupName}!`, 'success');
+      if (setupGroupMode === 'join' && !info.alreadyMember) {
+        void notifyGroupViaWorker('joined', { groupId: info.groupId });
+      }
+      if (setupGroupMode === 'create') {
+        const createdEntry = { groupId: info.groupId, groupName: info.groupName, role: 'leader' };
+        const nextGroups = [...(state.currentUser.groups || []), createdEntry];
+        state.currentUser = {
+          ...state.currentUser,
+          groupId: info.groupId,
+          groupName: info.groupName,
+          role: 'leader',
+          groups: nextGroups,
+          groupIds: nextGroups.map((g) => g.groupId)
+        };
+        openTeamModal('qr');
+        showToast(`Đã tạo nhóm "${info.groupName}"! Hãy gửi link hoặc QR để mời thành viên.`, 'success');
+      } else {
+        showToast(info.alreadyMember ? `Đã chuyển sang nhóm ${info.groupName}!` : `Bạn đã tham gia nhóm ${info.groupName}!`, 'success');
+      }
     } catch (err) {
+      const stepTag = err?.step ? ` [bước: ${err.step}]` : '';
       errEl.textContent =
         err.code === 'permission-denied'
-          ? 'Firebase từ chối lưu thông tin nhóm. Cần triển khai firestore.rules mới (có trường groupJoinedAt), sau đó thử lại.'
+          ? `Không thể lưu thông tin tham gia nhóm (permission-denied)${stepTag}. Hãy kiểm tra lại quyền Firestore (firestore.rules) hoặc thử lại.`
           : err.message || 'Không thể thiết lập nhóm.';
       openModal('group-setup-modal');
       errEl.classList.remove('hidden');
@@ -2604,7 +3464,7 @@ function bindEvents() {
         groupId: state.currentUser.groupId,
         groupName: state.currentUser.groupName
       });
-      void notifyGroupViaWorker('joined', { memberId });
+      void notifyGroupViaWorker('joined', { memberId, groupId: state.currentUser.groupId });
       document.getElementById('create-member-form').reset();
       switchTeamTab('list');
       showToast('Đã tạo tài khoản thành viên mới', 'success');
@@ -2619,9 +3479,36 @@ function bindEvents() {
 }
 
 async function handleUpdateMember(uid, updates) {
+  const myRole = state.currentUser?.role;
+  if (myRole !== 'leader' && myRole !== 'deputy') {
+    showToast('Bạn không có quyền cập nhật thành viên.', 'error');
+    return;
+  }
+  if (myRole === 'deputy') {
+    const keys = Object.keys(updates || {});
+    if (keys.length !== 1 || keys[0] !== 'active') {
+      showToast('Phó nhóm chỉ được khóa hoặc mở khóa xem lịch của thành viên.', 'error');
+      return;
+    }
+    const target = state.users.find((x) => x.uid === uid);
+    if (!target || target.uid === state.currentUser.uid || target.role === 'leader' || target.role === 'deputy') {
+      showToast('Phó nhóm chỉ được khóa hoặc mở khóa Thành viên.', 'error');
+      return;
+    }
+  }
   try {
-    await updateTeamMember(uid, updates);
-    showToast('Đã cập nhật thành viên', 'success');
+    await updateTeamMember(uid, updates, state.currentUser?.groupId || '', { actorRole: myRole });
+    if (updates.active === false) {
+      showToast('Đã khóa quyền xem lịch của thành viên trong nhóm', 'success');
+    } else if (updates.active === true) {
+      showToast('Đã mở khóa quyền xem lịch cho thành viên', 'success');
+    } else if (updates.role === 'deputy') {
+      showToast('Đã phân quyền Phó nhóm cho thành viên', 'success');
+    } else if (updates.role === 'member') {
+      showToast('Đã chuyển vai trò về Thành viên', 'success');
+    } else {
+      showToast('Đã cập nhật thành viên', 'success');
+    }
   } catch (err) {
     showToast(err.message || 'Không thể cập nhật thành viên.', 'error');
   }
@@ -2632,6 +3519,7 @@ function subscribeMonthAppointments() {
 }
 
 function bootstrap() {
+  captureGroupParamFromUrl();
   captureInviteFromUrl();
   syncLoginInviteBanner();
   if (window.launchQueue?.setConsumer) {
@@ -2679,9 +3567,11 @@ function bootstrap() {
     clearTimeout(authTimeout);
     if (!user) {
       clearSubscriptions();
+      clearGroupMetaSubscription();
       clearHolidayDecorations();
       initOneSignalForUser(null);
       state.currentUser = null;
+      state.viewScopeId = '';
       syncLoginInviteBanner();
       showScreen('login');
       return;
@@ -2716,21 +3606,28 @@ function bootstrap() {
       return;
     }
 
+    const prevScope = state.viewScopeId;
     const prevGroupId = state.currentUser?.groupId || '';
-    state.currentUser = user;
+    const { user: resolvedUser, scopeId } = resolveUserActiveScope(user);
+    state.currentUser = resolvedUser;
+    state.viewScopeId = scopeId;
+    if (resolvedUser.hasLegacyMembershipOnly) {
+      void ensureLegacyUserMembershipSync(resolvedUser);
+    }
+    syncGroupMetaSubscription(resolvedUser.groupIds || (resolvedUser.groupId ? [resolvedUser.groupId] : []));
     if (readPendingInvite()) {
-      const joined = await tryAutoJoinPendingInvite(user);
+      const joined = await tryAutoJoinPendingInvite(resolvedUser);
       if (joined) return;
     }
     showScreen('app');
     initHolidayDecorations();
-    if (user.groupId) {
-      if (prevGroupId !== user.groupId || !state.unsubUsers) {
+    if (resolvedUser.groupId || scopeId === 'ALL_MY_GROUPS') {
+      if (prevScope !== scopeId || prevGroupId !== resolvedUser.groupId || (!state.unsubUsers && scopeId !== 'ALL_MY_GROUPS')) {
         await startRealtimeData();
       } else {
         refreshAllViews();
       }
-      initOneSignalForUser(user);
+      initOneSignalForUser(resolvedUser);
     } else {
       clearSubscriptions();
       initOneSignalForUser(null);

@@ -133,22 +133,14 @@ function syncBodyScrollLock() {
 
   if (!document.body?.style) return;
   if (anyOpen && !isBodyLocked) {
-    lockedScrollY = window.scrollY || window.pageYOffset || document.documentElement?.scrollTop || 0;
-    document.body.style.position = 'fixed';
-    document.body.style.top = `-${lockedScrollY}px`;
-    document.body.style.left = '0';
-    document.body.style.right = '0';
-    document.body.style.width = '100%';
+    const sbw = typeof window !== 'undefined' && document.documentElement
+      ? Math.max(0, window.innerWidth - document.documentElement.clientWidth)
+      : 0;
+    document.body.style.paddingRight = sbw > 0 ? `${sbw}px` : '';
     isBodyLocked = true;
   } else if (!anyOpen && isBodyLocked) {
-    const restoreY = lockedScrollY;
-    document.body.style.position = '';
-    document.body.style.top = '';
-    document.body.style.left = '';
-    document.body.style.right = '';
-    document.body.style.width = '';
+    document.body.style.paddingRight = '';
     isBodyLocked = false;
-    window.scrollTo?.(0, restoreY);
   }
 }
 
@@ -191,22 +183,177 @@ export function createAvatar(user, sizeClass = 'avatar-xs') {
   return wrap;
 }
 
-export function renderHeaderUser(user) {
+export function createGroupAvatar(groupMeta, sizeClass = 'avatar-sm', fallbackName = '') {
+  const wrap = document.createElement('span');
+  wrap.className = `avatar-circle ${sizeClass}`.trim();
+  const color = groupMeta?.color || '#db2777';
+  wrap.style.backgroundColor = color;
+  const labelName = (fallbackName || groupMeta?.name || groupMeta?.groupId || 'N').trim();
+
+  if (groupMeta?.avatarUrl) {
+    const img = document.createElement('img');
+    img.src = groupMeta.avatarUrl;
+    img.alt = labelName || 'Avatar nhóm';
+    wrap.appendChild(img);
+  } else if (groupMeta?.icon) {
+    wrap.classList.add('is-emoji');
+    wrap.textContent = groupMeta.icon;
+  } else {
+    wrap.textContent = labelName.charAt(0).toUpperCase() || 'N';
+  }
+  return wrap;
+}
+
+export function formatRoleLabel(role) {
+  if (role === 'leader') return 'Trưởng nhóm';
+  if (role === 'deputy') return 'Phó nhóm';
+  return 'Thành viên';
+}
+
+export function renderHeaderUser(user, viewScopeId = '', groupMetaMap = null) {
   const infoEl = document.getElementById('current-user-info');
   const teamBtn = document.getElementById('btn-team-manage');
+  const switcherBtn = document.getElementById('btn-group-switcher');
+  const switcherLabel = document.getElementById('header-group-label');
+  const switcherAvatarHost = document.getElementById('header-group-avatar');
   if (!infoEl) return;
 
   infoEl.innerHTML = '';
   const avatar = createAvatar(user, 'avatar-xs');
 
-  const text = document.createElement('span');
-  const roleLabel = user.role === 'leader' ? 'Trưởng nhóm' : 'Thành viên';
-  text.textContent = `${user.name} · ${roleLabel}`;
+  const isAllMode = viewScopeId === 'ALL_MY_GROUPS' && (user.groups?.length || 0) > 1;
+  const activeGroupId = isAllMode ? '' : (viewScopeId || user.groupId || '');
+  const activeGroup = user.groups?.find((g) => g.groupId === activeGroupId);
+  const activeMeta = activeGroupId && groupMetaMap ? groupMetaMap.get(activeGroupId) : null;
+  const roleLabel = isAllMode
+    ? `${user.groups.length} nhóm`
+    : formatRoleLabel(activeGroup?.role || user.role);
 
+  const text = document.createElement('span');
+  text.textContent = `${user.name} · ${roleLabel}`;
   infoEl.append(avatar, text);
+
+  if (switcherBtn && switcherLabel) {
+    const hasGroups = (user.groups?.length || 0) > 0 || Boolean(user.groupId);
+    switcherBtn.classList.toggle('hidden', !hasGroups);
+    const displayGroupName = activeMeta?.name || activeGroup?.groupName || user.groupName || user.groupId || 'Chọn nhóm';
+    switcherLabel.textContent = isAllMode
+      ? `Tất cả nhóm (${user.groups.length})`
+      : displayGroupName;
+    if (switcherAvatarHost) {
+      switcherAvatarHost.innerHTML = '';
+      if (!hasGroups) {
+        switcherAvatarHost.classList.add('hidden');
+      } else if (isAllMode) {
+        switcherAvatarHost.classList.remove('hidden');
+        switcherAvatarHost.appendChild(createIcon('apps', 'ms-xs'));
+      } else {
+        switcherAvatarHost.classList.remove('hidden');
+        switcherAvatarHost.appendChild(createGroupAvatar(activeMeta, 'avatar-2xs', displayGroupName));
+      }
+    }
+  }
 
   if (teamBtn) {
     teamBtn.classList.remove('hidden');
+  }
+}
+
+export function renderGroupSwitcherModal(user, selectedScopeId, onSelect, groupMetaMap = null) {
+  const listEl = document.getElementById('group-switcher-list');
+  if (!listEl) return;
+  listEl.innerHTML = '';
+
+  const groups = Array.isArray(user?.groups) ? user.groups : [];
+  if (groups.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.textContent = 'Bạn chưa tham gia nhóm nào. Bấm "Thêm nhóm" để tạo hoặc nhập mã mời.';
+    listEl.appendChild(empty);
+    return;
+  }
+
+  const makeRow = ({ id, name, meta, groupMeta = null, isAll = false }) => {
+    const active = selectedScopeId === id;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `group-switch-item ${active ? 'active' : ''} ${isAll ? 'is-all' : ''}`.trim();
+
+    const main = document.createElement('div');
+    main.className = 'group-switch-main';
+
+    const badge = isAll
+      ? (() => {
+          const b = document.createElement('span');
+          b.className = 'group-switch-badge';
+          b.appendChild(createIcon('apps', 'ms-sm'));
+          return b;
+        })()
+      : createGroupAvatar(groupMeta, 'group-switch-badge', name);
+
+    const text = document.createElement('div');
+    text.className = 'group-switch-text';
+    const nameEl = document.createElement('div');
+    nameEl.className = 'group-switch-name';
+    nameEl.textContent = name;
+    const metaEl = document.createElement('div');
+    metaEl.className = 'group-switch-meta';
+    metaEl.textContent = meta;
+    text.append(nameEl, metaEl);
+
+    main.append(badge, text);
+    btn.appendChild(main);
+
+    if (active) {
+      const check = createIcon('check_circle', 'group-switch-check');
+      btn.appendChild(check);
+    }
+
+    btn.addEventListener('click', () => onSelect(id));
+    return btn;
+  };
+
+  if (groups.length >= 2) {
+    listEl.appendChild(
+      makeRow({
+        id: 'ALL_MY_GROUPS',
+        name: 'Tất cả nhóm của tôi',
+        meta: `Xem lịch của bạn gộp từ cả ${groups.length} nhóm`,
+        isAll: true
+      })
+    );
+  }
+
+  const appendGroupList = (items, heading = '') => {
+    if (!items.length) return;
+    if (heading) {
+      const lbl = document.createElement('div');
+      lbl.className = 'group-switcher-section-label';
+      lbl.textContent = heading;
+      listEl.appendChild(lbl);
+    }
+    for (const g of items) {
+      const roleLabel = formatRoleLabel(g.role);
+      const metaObj = groupMetaMap?.get(g.groupId) || null;
+      const gName = metaObj?.name || g.groupName || g.groupId;
+      listEl.appendChild(
+        makeRow({
+          id: g.groupId,
+          name: gName,
+          meta: `${roleLabel} · Mã ${g.groupId}`,
+          groupMeta: metaObj
+        })
+      );
+    }
+  };
+
+  const leaderGroups = groups.filter((g) => g.role === 'leader');
+  const memberGroups = groups.filter((g) => g.role !== 'leader');
+  if (leaderGroups.length > 0 && memberGroups.length > 0) {
+    appendGroupList(leaderGroups, 'Nhóm bạn quản lý');
+    appendGroupList(memberGroups, 'Nhóm tham gia');
+  } else {
+    appendGroupList(groups);
   }
 }
 
@@ -546,7 +693,7 @@ export function scrollWeekToDate(dateStr) {
       const targetHead = container.querySelector(`.wt-day-head[data-date="${dateStr}"]`);
       const corner = container.querySelector('.wt-corner');
       if (!targetHead) return;
-      const timeColWidth = corner?.offsetWidth || 58;
+      const timeColWidth = corner?.offsetWidth || 44;
       const position = wrapper.scrollLeft + targetHead.getBoundingClientRect().left
         - wrapper.getBoundingClientRect().left - wrapper.clientLeft - timeColWidth;
       const left = Math.min(Math.max(0, position), Math.max(0, wrapper.scrollWidth - wrapper.clientWidth));
@@ -567,6 +714,7 @@ export function renderWeekTimetable({
   filterUid,
   showCancelled,
   onlyBookedDays = false,
+  groupNamesMap = null,
   onJumpToDate = null,
   onEdit,
   onCancel,
@@ -682,7 +830,8 @@ export function renderWeekTimetable({
           serviceEl.textContent = appt.service || '';
           const metaEl = document.createElement('div');
           metaEl.className = 'booked-appt-meta';
-          metaEl.textContent = [appt.location, assignee?.name, appt.price ? formatVND(appt.price) : '']
+          const groupTag = groupNamesMap && appt.groupId ? `[${groupNamesMap.get(appt.groupId) || appt.groupId}]` : '';
+          metaEl.textContent = [groupTag, appt.location, assignee?.name, appt.price ? formatVND(appt.price) : '']
             .filter(Boolean)
             .join(' · ');
           mainEl.append(titleEl, serviceEl, metaEl);
@@ -734,7 +883,7 @@ export function renderWeekTimetable({
 
   const corner = document.createElement('div');
   corner.className = 'wt-corner';
-  corner.innerHTML = '<span>Buổi</span><span>(Thời gian)</span>';
+  corner.setAttribute('aria-hidden', 'true');
   header.appendChild(corner);
 
   const byDate = new Map();
@@ -756,7 +905,7 @@ export function renderWeekTimetable({
     return;
   }
 
-  const timeColWidth = typeof window !== 'undefined' && window.innerWidth <= 767 ? '58px' : '78px';
+  const timeColWidth = typeof window !== 'undefined' && window.innerWidth <= 767 ? '44px' : '52px';
   const customColsCss = onlyBookedDays ? `${timeColWidth} repeat(${visibleDays.length}, minmax(130px, 1fr))` : '';
   if (customColsCss) {
     header.style.gridTemplateColumns = customColsCss;
@@ -820,24 +969,6 @@ export function renderWeekTimetable({
   const timeCol = document.createElement('div');
   timeCol.className = 'wt-time-col';
   timeCol.style.height = `${totalHeight}px`;
-
-  const brackets = [
-    { cls: 'morning', text: 'Sáng', from: Math.max(timelineStartHour, 5), to: Math.min(timelineEndHour, 12) },
-    { cls: 'afternoon', text: 'Chiều', from: Math.max(timelineStartHour, 12), to: Math.min(timelineEndHour, 18) },
-    { cls: 'evening', text: 'Tối', from: Math.max(timelineStartHour, 18), to: timelineEndHour }
-  ];
-  for (const br of brackets) {
-    if (br.to <= br.from) continue;
-    const el = document.createElement('div');
-    el.className = `wt-session-bracket ${br.cls}`;
-    el.style.top = `${(br.from - timelineStartHour) * PX_PER_HOUR + 4}px`;
-    el.style.height = `${(br.to - br.from) * PX_PER_HOUR - 8}px`;
-    const txt = document.createElement('span');
-    txt.className = 'wt-session-text';
-    txt.textContent = br.text;
-    el.appendChild(txt);
-    timeCol.appendChild(el);
-  }
 
   for (let h = timelineStartHour; h < timelineEndHour; h++) {
     const tick = document.createElement('div');
@@ -911,8 +1042,9 @@ export function renderWeekTimetable({
         const endMin = typeof appt.endMin === 'number' ? appt.endMin : startMin + 60;
         const topPx = Math.max(0, startMin - startOffsetMin);
         const heightPx = Math.max(44, endMin - startMin);
+        const isCompact = heightPx <= 72 || (cluster.length > 1 && heightPx <= 90);
 
-        ev.className = `wt-event ${isCancelled ? 'cancelled' : ''} ${cluster.length > 1 ? 'wt-event-stacked' : ''}`;
+        ev.className = `wt-event ${isCancelled ? 'cancelled' : ''} ${cluster.length > 1 ? 'wt-event-stacked' : ''} ${isCompact ? 'wt-event-compact' : ''}`.trim();
         ev.style.top = `${topPx}px`;
         ev.style.height = `${heightPx}px`;
         ev.style.left = '4px';
@@ -954,25 +1086,35 @@ export function renderWeekTimetable({
         title.textContent = `${appt.customerName}${isCancelled ? ' (Huỷ)' : ''}`;
         titleWrap.appendChild(title);
 
+        if (groupNamesMap && appt.groupId) {
+          const gBadge = document.createElement('span');
+          gBadge.className = 'wt-group-tag';
+          gBadge.textContent = groupNamesMap.get(appt.groupId) || appt.groupId;
+          titleWrap.appendChild(gBadge);
+        }
+
         const timeRow = document.createElement('div');
         timeRow.className = 'wt-event-row wt-event-row-icon';
         timeRow.append(createIcon('schedule', 'ms-xs'), `${appt.startTime} - ${appt.endTime}`);
 
         ev.append(titleWrap, timeRow);
 
-        if (heightPx >= 62) {
+        const overlapOverhead = cluster.length > 1 ? 26 : 0;
+        const effectiveHeightPx = heightPx - overlapOverhead;
+
+        if (effectiveHeightPx >= 62) {
           const serviceRow = document.createElement('div');
           serviceRow.className = 'wt-event-row wt-event-row-icon';
           serviceRow.append(createIcon('brush', 'ms-xs'), appt.service);
           ev.appendChild(serviceRow);
         }
-        if (heightPx >= 80) {
+        if (effectiveHeightPx >= 82) {
           const locRow = document.createElement('div');
           locRow.className = 'wt-event-row wt-event-row-icon';
           locRow.append(createIcon('location_on', 'ms-xs'), appt.location);
           ev.appendChild(locRow);
         }
-        if (heightPx >= 98) {
+        if (effectiveHeightPx >= 104) {
           const ownerRow = document.createElement('div');
           ownerRow.className = 'wt-event-row wt-event-row-icon';
           const priceText = appt.price ? ` · ${formatVND(appt.price)}` : '';
@@ -1084,8 +1226,10 @@ export function openDetailModal(appt, usersMap, currentUser, onEdit, onCancel, o
   const ownerColor = owner?.color || '#db2777';
   const ownerName = owner?.name || 'Thành viên';
   const isCancelled = appt.status === 'cancelled';
-  const canManage = currentUser?.role === 'leader' && currentUser.groupId === appt.groupId;
-  const canModify = !isCancelled && currentUser?.groupId === appt.groupId
+  const groupEntry = currentUser?.groups?.find((g) => g.groupId === appt.groupId) ||
+    (currentUser?.groupId === appt.groupId ? { groupId: currentUser.groupId, groupName: currentUser.groupName, role: currentUser.role } : null);
+  const canManage = groupEntry?.role === 'leader';
+  const canModify = !isCancelled && Boolean(groupEntry)
     && (canManage || appt.assigneeId === currentUser.uid);
 
   const session = getSessionLabel(appt.startMin || 0);
@@ -1106,6 +1250,9 @@ export function openDetailModal(appt, usersMap, currentUser, onEdit, onCancel, o
   }
 
   const rows = [
+    ...(groupEntry && (currentUser?.groups?.length || 0) > 1
+      ? [{ label: 'Nhóm', icon: 'group', value: groupEntry.groupName || appt.groupId }]
+      : []),
     { label: 'Người phụ trách', value: ownerName, icon: 'account_circle', ownerObj: owner || { name: ownerName, color: ownerColor } },
     {
       label: 'Thời gian',
@@ -1253,6 +1400,7 @@ export function renderTeamMembersList(users, currentUser, onUpdateMember, search
   }
 
   const isLeader = currentUser.role === 'leader';
+  const isDeputy = currentUser.role === 'deputy';
   const createTabBtn = document.getElementById('btn-team-tab-create');
   if (createTabBtn) createTabBtn.classList.toggle('hidden', !isLeader);
 
@@ -1281,11 +1429,11 @@ export function renderTeamMembersList(users, currentUser, onUpdateMember, search
     text.className = 'team-member-text';
     const nameEl = document.createElement('div');
     nameEl.className = 'team-member-name';
-    nameEl.textContent = `${u.name}${u.active === false ? ' (Đã khoá)' : ''}`;
+    nameEl.textContent = `${u.name}${u.active === false ? ' (Đã khoá xem lịch)' : ''}`;
     const emailEl = document.createElement('div');
     emailEl.className = 'team-member-email';
     const emailPart = u.email ? `${u.email} · ` : '';
-    emailEl.textContent = `${emailPart}${u.role === 'leader' ? 'Trưởng nhóm' : 'Thành viên'}`;
+    emailEl.textContent = `${emailPart}${formatRoleLabel(u.role)}`;
     text.append(nameEl, emailEl);
 
     info.append(avatar, colorInput, text);
@@ -1293,19 +1441,13 @@ export function renderTeamMembersList(users, currentUser, onUpdateMember, search
     const controls = document.createElement('div');
     controls.className = 'team-member-controls';
 
-    if (isLeader && u.uid !== currentUser.uid) {
-      const roleBtn = document.createElement('button');
-      roleBtn.type = 'button';
-      roleBtn.className = 'btn btn-outline btn-sm';
-      roleBtn.textContent = u.role === 'leader' ? 'Hạ thành viên' : 'Lên trưởng nhóm';
-      roleBtn.addEventListener('click', () => {
-        onUpdateMember(u.uid, { role: u.role === 'leader' ? 'member' : 'leader' });
-      });
-
+    const canDeputyActOnTarget = isDeputy && u.role !== 'leader' && u.role !== 'deputy';
+    if (u.uid !== currentUser.uid && (isLeader || canDeputyActOnTarget)) {
       const toggleActiveBtn = document.createElement('button');
       toggleActiveBtn.type = 'button';
       toggleActiveBtn.className = 'btn btn-outline btn-sm';
       toggleActiveBtn.textContent = u.active === false ? 'Mở khoá' : 'Khoá';
+      toggleActiveBtn.title = 'Khóa hoặc mở khóa quyền xem lịch trong nhóm này (không khóa tài khoản)';
       toggleActiveBtn.addEventListener('click', () => {
         onUpdateMember(u.uid, { active: u.active === false });
       });
@@ -1320,7 +1462,19 @@ export function renderTeamMembersList(users, currentUser, onUpdateMember, search
         }
       });
 
-      controls.append(roleBtn, toggleActiveBtn, removeBtn);
+      if (isLeader) {
+        const isElevated = u.role === 'deputy' || u.role === 'leader';
+        const roleBtn = document.createElement('button');
+        roleBtn.type = 'button';
+        roleBtn.className = 'btn btn-outline btn-sm';
+        roleBtn.textContent = isElevated ? 'Hạ thành viên' : 'Lên phó nhóm';
+        roleBtn.addEventListener('click', () => {
+          onUpdateMember(u.uid, { role: isElevated ? 'member' : 'deputy' });
+        });
+        controls.append(roleBtn, toggleActiveBtn, removeBtn);
+      } else {
+        controls.append(toggleActiveBtn, removeBtn);
+      }
     }
 
     item.append(info, controls);
@@ -1352,7 +1506,10 @@ export function renderStatsView({
   appointments,
   users,
   usersMap,
-  currentUser
+  currentUser,
+  groupNamesMap = null,
+  leaderGroupIds = null,
+  groupMetaMap = null
 }) {
   const periodLabel = document.getElementById('period-label');
   const summaryEl = document.getElementById('stats-summary');
@@ -1366,10 +1523,13 @@ export function renderStatsView({
   const todayStr = getTodayVN();
   const nowMin = getCurrentTimeVN().minutes;
 
-  const isLeader = currentUser.role === 'leader';
-  const visibleAppts = isLeader
+  const hasAllGroups = Boolean(groupNamesMap && groupNamesMap.size > 0);
+  const isLeader = hasAllGroups
+    ? Boolean(leaderGroupIds && leaderGroupIds.size > 0)
+    : currentUser.role === 'leader';
+  const visibleAppts = hasAllGroups
     ? appointments
-    : appointments.filter((a) => a.assigneeId === currentUser.uid);
+    : (isLeader ? appointments : appointments.filter((a) => a.assigneeId === currentUser.uid));
 
   const activeAppts = visibleAppts.filter((a) => a.status === 'active');
   const finishedAppts = activeAppts.filter((a) => isAppointmentFinished(a, todayStr, nowMin));
@@ -1411,9 +1571,91 @@ export function renderStatsView({
   }
 
   breakdownEl.innerHTML = '';
+
+  if (hasAllGroups) {
+    const groupTitle = document.createElement('h3');
+    groupTitle.className = 'stats-section-title';
+    groupTitle.textContent = 'Tổng hợp theo từng nhóm (chỉ tính lịch đã kết thúc)';
+    breakdownEl.appendChild(groupTitle);
+
+    const byGroup = new Map();
+    for (const [gid, gName] of groupNamesMap.entries()) {
+      byGroup.set(gid, {
+        gid,
+        name: gName || gid,
+        isLeaderGroup: Boolean(leaderGroupIds?.has(gid)),
+        finishedCount: 0,
+        pendingCount: 0,
+        cancelledCount: 0,
+        total: 0
+      });
+    }
+    for (const a of visibleAppts) {
+      const gid = a.groupId || '';
+      if (!gid) continue;
+      if (!byGroup.has(gid)) {
+        byGroup.set(gid, {
+          gid,
+          name: groupNamesMap.get(gid) || gid,
+          isLeaderGroup: Boolean(leaderGroupIds?.has(gid)),
+          finishedCount: 0,
+          pendingCount: 0,
+          cancelledCount: 0,
+          total: 0
+        });
+      }
+      const g = byGroup.get(gid);
+      if (a.status === 'cancelled') {
+        g.cancelledCount += 1;
+      } else if (isAppointmentFinished(a, todayStr, nowMin)) {
+        g.finishedCount += 1;
+        g.total += Number(a.price) || 0;
+      } else {
+        g.pendingCount += 1;
+      }
+    }
+
+    const groupRows = [...byGroup.values()].sort((a, b) => b.total - a.total);
+    for (const g of groupRows) {
+      const metaObj = groupMetaMap?.get(g.gid) || null;
+      const row = document.createElement('div');
+      row.className = 'stats-member-row';
+      row.style.borderLeftColor = metaObj?.color || 'var(--primary)';
+
+      const leftWrap = document.createElement('div');
+      leftWrap.style.display = 'flex';
+      leftWrap.style.alignItems = 'center';
+      leftWrap.style.gap = '10px';
+      leftWrap.appendChild(createGroupAvatar(metaObj, 'avatar-md', g.name));
+
+      const left = document.createElement('div');
+      left.className = 'stats-member-left';
+      const nameEl = document.createElement('div');
+      nameEl.className = 'stats-member-name';
+      nameEl.textContent = metaObj?.name || g.name;
+      const metaEl = document.createElement('div');
+      metaEl.className = 'stats-member-meta';
+      const roleInGrp = currentUser?.groups?.find((x) => x.groupId === g.gid)?.role;
+      const scopeTag = g.isLeaderGroup ? 'Trưởng nhóm · Tất cả thành viên' : `${formatRoleLabel(roleInGrp)} · Cá nhân`;
+      metaEl.textContent = `${scopeTag} · ${g.finishedCount} đã xong · ${g.pendingCount} chưa xong · ${g.cancelledCount} đã huỷ`;
+      left.append(nameEl, metaEl);
+      leftWrap.appendChild(left);
+
+      const amt = document.createElement('div');
+      amt.className = 'stats-member-amount';
+      amt.textContent = formatVND(g.total);
+
+      row.append(leftWrap, amt);
+      breakdownEl.appendChild(row);
+    }
+  }
+
   const title = document.createElement('h3');
   title.className = 'stats-section-title';
-  title.textContent = isLeader ? 'Doanh thu theo từng thành viên (chỉ tính lịch đã kết thúc)' : 'Chi tiết lịch của bạn';
+  if (hasAllGroups) title.style.marginTop = '8px';
+  title.textContent = isLeader
+    ? 'Doanh thu theo từng thành viên & cá nhân (chỉ tính lịch đã kết thúc)'
+    : 'Chi tiết lịch cá nhân của bạn';
   breakdownEl.appendChild(title);
 
   if (isLeader) {
@@ -1544,7 +1786,12 @@ export function aggregateFinishedCustomers(appointments = []) {
   const sorted = appointments
     .filter((a) => isAppointmentFinished(a, todayStr, nowMin))
     .slice()
-    .sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : (a.startMin || 0) - (b.startMin || 0)));
+    .sort((a, b) => {
+      if (a.date !== b.date) return b.date.localeCompare(a.date);
+      const startDiff = (b.startMin || 0) - (a.startMin || 0);
+      if (startDiff !== 0) return startDiff;
+      return (b.endMin || 0) - (a.endMin || 0);
+    });
 
   for (const a of sorted) {
     const rawPhone = (a.customerPhone || '').trim();
@@ -1568,11 +1815,10 @@ export function aggregateFinishedCustomers(appointments = []) {
     const cust = map.get(key);
     cust.visitCount += 1;
     cust.totalSpent += Number(a.price) || 0;
-    cust.name = cleanName || cust.name;
-    if (rawPhone) cust.phone = rawPhone;
-    if (a.location) cust.location = a.location;
-    cust.lastDate = a.date;
-    if (a.service) cust.lastService = a.service;
+    if (!cust.name && cleanName) cust.name = cleanName;
+    if (!cust.phone && rawPhone) cust.phone = rawPhone;
+    if (!cust.location && a.location) cust.location = a.location;
+    if (!cust.lastService && a.service) cust.lastService = a.service;
     cust.appointments.push(a);
   }
 
@@ -1588,6 +1834,7 @@ export function renderCustomersView({
   appointments = [],
   searchQuery = '',
   tierFilter = 'ALL',
+  groupNamesMap = null,
   onSelectCustomer = null
 }) {
   const summaryEl = document.getElementById('customers-summary');
@@ -1661,9 +1908,13 @@ export function renderCustomersView({
 
     const metaEl = document.createElement('div');
     metaEl.className = 'customer-meta';
+    const custGroups = groupNamesMap
+      ? [...new Set(c.appointments.map((a) => groupNamesMap.get(a.groupId)).filter(Boolean))]
+      : [];
     const parts = [
       c.phone || 'Chưa có SĐT',
       c.lastService ? `Gần nhất: ${c.lastService}` : '',
+      custGroups.length ? `Nhóm: ${custGroups.join(', ')}` : '',
       `(${formatFullDateVN(c.lastDate)})`
     ].filter(Boolean);
     metaEl.textContent = parts.join(' · ');
@@ -1699,7 +1950,7 @@ export function renderCustomersView({
   }
 }
 
-export function renderCustomerHistoryModal(customer, usersMap = new Map()) {
+export function renderCustomerHistoryModal(customer, usersMap = new Map(), groupNamesMap = null) {
   const titleEl = document.getElementById('customer-history-title');
   const bodyEl = document.getElementById('customer-history-body');
   if (!bodyEl || !customer) return;
@@ -1727,7 +1978,8 @@ export function renderCustomerHistoryModal(customer, usersMap = new Map()) {
     lbl.textContent = `${formatFullDateVN(a.date)} (${a.startTime}–${a.endTime})`;
     const val = document.createElement('span');
     val.className = 'detail-value';
-    val.textContent = `${a.service} · ${formatVND(a.price)}${assignee ? ` · Phụ trách: ${assignee.name}` : ''}${a.location ? ` · ${a.location}` : ''}`;
+    const gLabel = groupNamesMap && a.groupId ? `[${groupNamesMap.get(a.groupId) || a.groupId}] ` : '';
+    val.textContent = `${gLabel}${a.service} · ${formatVND(a.price)}${assignee ? ` · Phụ trách: ${assignee.name}` : ''}${a.location ? ` · ${a.location}` : ''}`;
     row.append(lbl, val);
     bodyEl.appendChild(row);
   }

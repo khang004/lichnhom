@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#b82e64" />
-  <meta name="app-version" content="makeup-calendar-v141" />
+  <meta name="app-version" content="makeup-calendar-a6634881" />
   <meta name="description" content="Ứng dụng đặt và quản lý lịch làm việc theo thời gian thực cho nhóm" />
   <meta property="og:title" content="Lịch Nhóm" />
   <meta property="og:description" content="Ứng dụng đặt và quản lý lịch làm việc theo thời gian thực cho nhóm" />
@@ -216,8 +216,15 @@
         <span class="brand-badge" aria-hidden="true">
           <span class="material-symbols-outlined">calendar_month</span>
         </span>
-        <div>
-          <h1 class="app-title">Lịch Nhóm</h1>
+        <div class="header-brand-text">
+          <div class="header-title-row">
+            <h1 class="app-title">Lịch Nhóm</h1>
+            <button id="btn-group-switcher" type="button" class="group-switcher-pill hidden" title="Chuyển đổi nhóm làm việc">
+              <span id="header-group-avatar" class="header-group-avatar hidden" aria-hidden="true"></span>
+              <span id="header-group-label">Nhóm</span>
+              <span class="material-symbols-outlined ms-sm">expand_more</span>
+            </button>
+          </div>
           <div id="current-user-info" class="user-subtitle"></div>
         </div>
       </div>
@@ -301,6 +308,16 @@
         </div>
       </div>
 
+      <div id="locked-group-banner" class="no-group-banner hidden">
+        <div class="no-group-text">
+          <strong>Bạn đang bị Trưởng/Phó nhóm khóa quyền xem lịch trong nhóm này.</strong> Tài khoản của bạn vẫn hoạt động bình thường; bạn có thể chuyển sang nhóm khác hoặc liên hệ Trưởng/Phó nhóm để mở khóa.
+        </div>
+        <div class="no-group-actions">
+          <button id="btn-locked-switch-group" type="button" class="btn btn-primary btn-sm">Chọn / Thêm nhóm</button>
+          <button id="btn-locked-retry" type="button" class="btn btn-outline btn-sm">Thử tải lại</button>
+        </div>
+      </div>
+
       <button id="week-hint-banner" type="button" class="week-hint-banner hidden"></button>
 
       <div id="week-stage" class="week-stage">
@@ -375,6 +392,10 @@
         <input type="hidden" id="appt-id" />
 
         <div class="appt-lotus-section">
+          <div id="appt-group-wrap" class="form-group hidden">
+            <label for="appt-group-select">Nhóm đặt lịch</label>
+            <select id="appt-group-select"></select>
+          </div>
           <div class="form-row appt-row-2">
             <div class="form-group">
               <label for="appt-assignee">Người phụ trách</label>
@@ -470,11 +491,29 @@
 
       <div class="team-modal-body">
         <div class="invite-code-card">
-          <div class="invite-code-meta">
-            <div class="invite-group-name" id="team-group-name">Nhóm của bạn</div>
-            <div class="invite-code-row">
-              <span>Mã mời:</span>
-              <strong id="team-invite-code" class="invite-code-text">---</strong>
+          <div class="invite-group-main">
+            <button id="team-group-avatar-btn" type="button" class="team-group-avatar-btn" title="Đổi avatar nhóm">
+              <span id="team-group-avatar" class="avatar-circle avatar-md"></span>
+              <span id="team-avatar-cam-badge" class="team-avatar-cam-badge hidden" aria-hidden="true">
+                <span class="material-symbols-outlined">photo_camera</span>
+              </span>
+            </button>
+            <div class="invite-code-meta">
+              <div class="invite-group-title-row">
+                <div class="invite-group-name" id="team-group-name">Nhóm của bạn</div>
+                <button id="btn-rename-group" type="button" class="icon-btn btn-rename-inline hidden" title="Đổi tên nhóm" aria-label="Đổi tên nhóm">
+                  <span class="material-symbols-outlined ms-sm">edit</span>
+                </button>
+              </div>
+              <div id="team-rename-box" class="team-rename-box hidden">
+                <input id="team-rename-input" type="text" maxlength="100" placeholder="Tên nhóm mới" />
+                <button id="btn-save-rename" type="button" class="btn btn-primary btn-sm">Lưu</button>
+                <button id="btn-cancel-rename" type="button" class="btn btn-outline btn-sm">Huỷ</button>
+              </div>
+              <div class="invite-code-row">
+                <span>Mã mời:</span>
+                <strong id="team-invite-code" class="invite-code-text">---</strong>
+              </div>
             </div>
           </div>
           <div class="invite-code-actions">
@@ -486,6 +525,42 @@
               <span class="material-symbols-outlined ms-sm">qr_code_2</span>
               <span>Mã QR</span>
             </button>
+          </div>
+        </div>
+
+        <div id="team-avatar-editor" class="team-avatar-editor hidden">
+          <div class="team-avatar-editor-head">
+            <span>Tùy chỉnh avatar nhóm</span>
+            <div class="team-avatar-upload-row">
+              <label for="team-avatar-input" class="btn btn-outline btn-sm" style="cursor:pointer;">Tải ảnh</label>
+              <input id="team-avatar-input" type="file" accept="image/*" class="hidden" />
+              <button id="btn-team-avatar-clear" type="button" class="btn btn-outline btn-sm">Xóa ảnh</button>
+            </div>
+          </div>
+          <div id="team-icon-presets" class="group-icon-presets">
+            <button type="button" class="group-icon-chip active" data-group-icon="" title="Chữ cái đầu tên nhóm">Aa</button>
+            <button type="button" class="group-icon-chip" data-group-icon="💄">💄</button>
+            <button type="button" class="group-icon-chip" data-group-icon="👰">👰</button>
+            <button type="button" class="group-icon-chip" data-group-icon="📸">📸</button>
+            <button type="button" class="group-icon-chip" data-group-icon="💅">💅</button>
+            <button type="button" class="group-icon-chip" data-group-icon="✨">✨</button>
+            <button type="button" class="group-icon-chip" data-group-icon="💇">💇</button>
+            <button type="button" class="group-icon-chip" data-group-icon="🌸">🌸</button>
+          </div>
+          <div class="color-picker-row">
+            <div id="team-color-swatches" class="color-swatches">
+              <button type="button" class="color-swatch" data-color="#db2777" style="background:#db2777" aria-label="Hồng sen"></button>
+              <button type="button" class="color-swatch" data-color="#7c3aed" style="background:#7c3aed" aria-label="Tím"></button>
+              <button type="button" class="color-swatch" data-color="#2563eb" style="background:#2563eb" aria-label="Xanh dương"></button>
+              <button type="button" class="color-swatch" data-color="#0d9488" style="background:#0d9488" aria-label="Xanh ngọc"></button>
+              <button type="button" class="color-swatch" data-color="#d97706" style="background:#d97706" aria-label="Vàng cam"></button>
+              <button type="button" class="color-swatch" data-color="#dc2626" style="background:#dc2626" aria-label="Đỏ"></button>
+            </div>
+            <input id="team-group-color" type="color" class="color-custom-input" title="Chọn màu nền nhóm" />
+          </div>
+          <div class="modal-actions" style="margin-top:6px;">
+            <button id="btn-team-avatar-cancel" type="button" class="btn btn-outline btn-sm">Đóng</button>
+            <button id="btn-team-avatar-save" type="button" class="btn btn-primary btn-sm">Lưu avatar</button>
           </div>
         </div>
 
@@ -525,17 +600,6 @@
                 <span class="material-symbols-outlined ms-sm">share</span>
                 <span>Chia sẻ</span>
               </button>
-              <button id="btn-team-scan-qr" type="button" class="btn btn-outline btn-sm">
-                <span class="material-symbols-outlined ms-sm">qr_code_scanner</span>
-                <span>Quét QR</span>
-              </button>
-            </div>
-            <div id="team-qr-scanner-box" class="qr-scanner-box hidden" style="width:100%">
-              <video id="team-qr-camera-video" class="qr-camera-video" playsinline muted autoplay></video>
-              <div class="qr-scanner-bar">
-                <span>Đưa mã QR nhóm cần vào vào khung hình</span>
-                <button id="btn-team-stop-qr" type="button" class="btn btn-outline btn-sm">Tắt camera</button>
-              </div>
             </div>
           </div>
         </section>
@@ -565,7 +629,7 @@
                 <label for="new-member-role">Vai trò</label>
                 <select id="new-member-role">
                   <option value="member">Thành viên</option>
-                  <option value="leader">Trưởng nhóm</option>
+                  <option value="deputy">Phó nhóm</option>
                 </select>
               </div>
             </div>
@@ -785,6 +849,59 @@
       </div>
       <div class="modal-actions">
         <button type="button" class="btn btn-outline" data-close-modal="settings-modal">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="group-switcher-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="group-switcher-title">
+    <div class="modal-sheet modal-sheet-sm">
+      <div class="modal-header">
+        <h3 id="group-switcher-title">Chọn nhóm làm việc</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="group-switcher-modal" aria-label="Đóng">✕</button>
+      </div>
+      <div id="group-switcher-list" class="group-switcher-list"></div>
+      <div class="modal-actions group-switcher-actions" style="margin-top:14px;">
+        <button id="btn-switcher-scan-qr" type="button" class="btn btn-outline btn-sm">
+          <span class="material-symbols-outlined ms-sm">qr_code_scanner</span>
+          <span>Quét QR</span>
+        </button>
+        <button id="btn-switcher-add-group" type="button" class="btn btn-outline btn-sm">
+          <span class="material-symbols-outlined ms-sm">pin</span>
+          <span>Nhập mã</span>
+        </button>
+        <button id="btn-switcher-create-group" type="button" class="btn btn-primary btn-sm">
+          <span class="material-symbols-outlined ms-sm">add_circle</span>
+          <span>Tạo nhóm</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div id="qr-scan-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qr-scan-title">
+    <div class="modal-sheet modal-sheet-sm">
+      <div class="modal-header">
+        <h3 id="qr-scan-title">Quét mã QR nhóm</h3>
+        <button type="button" class="icon-btn modal-close" data-close-modal="qr-scan-modal" aria-label="Đóng">✕</button>
+      </div>
+      <div class="form-stack">
+        <div id="qr-direct-box" class="qr-scanner-box hidden">
+          <video id="qr-direct-video" class="qr-camera-video" playsinline muted autoplay></video>
+          <div class="qr-scanner-bar">
+            <span>Đưa mã QR nhóm vào giữa khung hình</span>
+          </div>
+        </div>
+        <div id="qr-direct-error" class="form-error hidden"></div>
+        <div class="modal-actions group-switcher-actions">
+          <button id="btn-qr-direct-pick-file" type="button" class="btn btn-outline btn-sm">
+            <span class="material-symbols-outlined ms-sm">photo_library</span>
+            <span>Chọn ảnh</span>
+          </button>
+          <button id="btn-qr-direct-to-manual" type="button" class="btn btn-outline btn-sm">
+            <span class="material-symbols-outlined ms-sm">pin</span>
+            <span>Nhập mã</span>
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" data-close-modal="qr-scan-modal">Đóng</button>
+        </div>
       </div>
     </div>
   </div>

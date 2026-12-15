@@ -1,4 +1,4 @@
-const CACHE_NAME = 'makeup-calendar-v141';
+const CACHE_NAME = 'makeup-calendar-a6634881';
 const APP_SHELL = [
   './',
   './index.html',
@@ -66,14 +66,14 @@ self.addEventListener('fetch', (event) => {
         if (shell) return shell;
       }
       try {
-        const response = await fetch(request);
+        const response = await fetch(request, { cache: 'no-cache' });
         if (response && response.status === 200 && response.type === 'basic') {
           cache.put(request, response.clone());
         }
         return response;
       } catch (_) {
         if (request.mode === 'navigate') {
-          return (await caches.match('./index.html')) || Response.error();
+          return (await cache.match('./index.html')) || (await caches.match('./index.html')) || Response.error();
         }
         return Response.error();
       }
