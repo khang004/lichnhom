@@ -58,9 +58,44 @@ export function registerAppUpdates() {
       if (waiting.state === 'activated') doReload();
     });
     try {
-      waiting.postMessage({ type: 'SKIP_WAITING' });
+      waiting.postMessage({ type: 'APPLY_UPDATE' });
     } catch (_) {}
     fallbackTimer = setTimeout(doReload, 4000);
+  };
+
+  const applyActiveAndReload = (worker) => {
+    if (!worker) {
+      reloadToLatest();
+      return;
+    }
+    let reloaded = false;
+    let fallbackTimer;
+    const channel = typeof MessageChannel === 'function' ? new MessageChannel() : null;
+    const doReload = () => {
+      if (reloaded) return;
+      reloaded = true;
+      clearTimeout(fallbackTimer);
+      channel?.port1?.close?.();
+      reloadToLatest();
+    };
+    setUpdatingState();
+    if (channel) {
+      channel.port1.onmessage = doReload;
+      try {
+        worker.postMessage({ type: 'APPLY_UPDATE' }, [channel.port2]);
+      } catch (_) {
+        doReload();
+        return;
+      }
+      if (!reloaded) {
+        fallbackTimer = setTimeout(doReload, 2500);
+      }
+      return;
+    }
+    try {
+      worker.postMessage({ type: 'APPLY_UPDATE' });
+    } catch (_) {}
+    doReload();
   };
 
   const show = () => {
@@ -110,7 +145,7 @@ export function registerAppUpdates() {
         if (installing.state === 'activated') {
           settled = true;
           clearTimeout(installTimer);
-          reloadToLatest();
+          applyActiveAndReload(installing);
         }
       };
       installing.addEventListener?.('statechange', finishInstall);
@@ -122,7 +157,7 @@ export function registerAppUpdates() {
       }, 6000);
       return;
     }
-    reloadToLatest();
+    applyActiveAndReload(navigator.serviceWorker.controller || registration?.active);
   });
 
   const readWorkerVersion = worker => new Promise(resolve => {
