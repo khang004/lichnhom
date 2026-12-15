@@ -24,7 +24,11 @@ function request(path, body = { appointmentId: 'a1' }, origin = 'https://app.exa
 function setup(t, options = {}) {
   const pushes = [];
   const commits = [];
+  const commitAuths = [];
+  const queryAuths = [];
   pushes.commits = commits;
+  pushes.commitAuths = commitAuths;
+  pushes.queryAuths = queryAuths;
   t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
     const body = init.body ? JSON.parse(init.body) : {};
     if (String(url).includes('accounts:lookup')) return Response.json({ users: [{ localId: 'u1' }] });
@@ -42,7 +46,13 @@ function setup(t, options = {}) {
     if (String(url).endsWith('/appointments/a1')) return Response.json({ fields: options.appointment || appointment });
     if (String(url).endsWith('/appointments/a2')) return Response.json({ fields: options.appointment2 || { ...appointment, groupId: str('G2') } });
     if (String(url).endsWith(':commit')) {
+      const auth = init.headers?.Authorization || '';
       commits.push(body);
+      commitAuths.push(auth);
+      if (options.commitAuthHandler) {
+        const res = options.commitAuthHandler(auth, body);
+        if (res) return res;
+      }
       if (options.commitFailure) {
         return Response.json({ error: { message: 'Commit failed' } }, { status: 500 });
       }
@@ -50,9 +60,13 @@ function setup(t, options = {}) {
     }
     if (String(url).endsWith(':runQuery')) {
       const collection = body.structuredQuery.from[0].collectionId;
+      queryAuths.push({ collection, op: body.structuredQuery.where?.fieldFilter?.op || '', auth: init.headers?.Authorization || '' });
       if (collection === 'users') {
         if (body.structuredQuery.where?.fieldFilter?.op === 'ARRAY_CONTAINS') {
           return Response.json(options.multiUsers || []);
+        }
+        if (options.legacyUsers) {
+          return Response.json(options.legacyUsers);
         }
         const group = body.structuredQuery.where.fieldFilter.value.stringValue;
         return Response.json([doc('users/' + group + '-member', { active: bool(true) }), doc('users/disabled', { active: bool(false) })]);
@@ -349,9 +363,13 @@ test('POST /disband-group marks group inactive, detaches members with leader las
 
   const res = await worker.fetch(request('/disband-group', { groupId: 'G1' }), cronEnv);
   assert.equal(res.status, 200);
-  assert.equal(pushes.commits.length, 2);
-  assert.equal(pushes.commits[0].writes[0].update.fields.active.booleanValue, false);
-  const detachDeletes = pushes.commits[1].writes.filter(w => w.delete).map(w => w.delete.split('/').pop());
+  assert.equal(pushes.commits.length, 1);
+  assert.deepEqual(pushes.commitAuths, ['Bearer firebase-token']);
+  const writes = pushes.commits[0].writes;
+  const lastWrite = writes[writes.length - 1];
+  assert.equal(lastWrite.update.name, 'projects/test/databases/(default)/documents/groups/G1');
+  assert.equal(lastWrite.update.fields.active.booleanValue, false);
+  const detachDeletes = writes.filter(w => w.delete).map(w => w.delete.split('/').pop());
   assert.equal(detachDeletes[detachDeletes.length - 1], 'u1');
   assert.equal(pushes.length, 1);
   assert.match(pushes[0].contents.vi, /Khang đã giải tán nhóm Makeup/);
@@ -370,7 +388,9 @@ test('POST /disband-group marks group inactive, detaches members with leader las
   });
   const resumeRes = await worker.fetch(request('/disband-group', { groupId: 'G1' }), cronEnv);
   assert.equal(resumeRes.status, 200);
-  assert.equal(resumePushes.commits.length, 1);
+  assert.equal(resumePushes.commits.length, 2);
+  assert.ok(resumePushes.commits[1].writes.some(w => w.delete?.endsWith('/groups/G1/members/u1')));
+  assert.equal(resumePushes.commits.some(c => c.writes.some(w => w.update?.name?.endsWith('/groups/G1'))), false);
 
   // Legacy routes refuse sending pre-commit push
   setup(t);
@@ -378,4 +398,163 @@ test('POST /disband-group marks group inactive, detaches members with leader las
   assert.equal(legacyLeft.status, 410);
   const legacyDisband = await worker.fetch(request('/notify-disbanded', { groupId: 'G1' }), env);
   assert.equal(legacyDisband.status, 410);
+});
+
+test('POST /disband-group succeeds with caller firebase-token when FIREBASE_SERVICE_ACCOUNT is read-only', async t => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const account = {
+    project_id: 'test',
+    client_email: 'admin@test.iam.gserviceaccount.com',
+    private_key: privateKey.export({ type: 'pkcs8', format: 'pem' })
+  };
+  const readOnlyCronEnv = { ...env, FIREBASE_SERVICE_ACCOUNT: JSON.stringify(account) };
+  const leaderUser = {
+    ...user,
+    role: str('leader'),
+    groupIds: { arrayValue: { values: [str('G1')] } },
+    memberships: { mapValue: { fields: { G1: { mapValue: { fields: { groupName: str('Makeup'), role: str('leader') } } } } } }
+  };
+  const pushes = setup(t, {
+    user: leaderUser,
+    multiUsers: [doc('users/u1', leaderUser)],
+    commitAuthHandler: (auth) => {
+      if (auth === 'Bearer admin-token') {
+        return Response.json({ error: { status: 'PERMISSION_DENIED', message: 'Read-only service account' } }, { status: 403 });
+      }
+      return null;
+    }
+  });
+  const firestoreFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (String(url) === 'https://oauth2.googleapis.com/token') {
+      return Response.json({ access_token: 'admin-token', expires_in: 3600 });
+    }
+    if (String(url).endsWith('/users/G1-member') || String(url).endsWith('/users/disabled')) {
+      return Response.json({ fields: { ...user } });
+    }
+    return firestoreFetch(url, init);
+  });
+
+  const res = await worker.fetch(request('/disband-group', { groupId: 'G1' }), readOnlyCronEnv);
+  assert.equal(res.status, 200);
+  assert.deepEqual(pushes.commitAuths, ['Bearer firebase-token']);
+  const arrayContainsQuery = pushes.queryAuths.find(q => q.collection === 'users' && q.op === 'ARRAY_CONTAINS');
+  assert.equal(arrayContainsQuery?.auth, 'Bearer admin-token');
+});
+
+test('POST /leave-group and POST /disband-group succeed without FIREBASE_SERVICE_ACCOUNT', async t => {
+  const leavePushes = setup(t);
+  const leaveRes = await worker.fetch(request('/leave-group', { groupId: 'G1' }), env);
+  assert.equal(leaveRes.status, 200);
+  assert.deepEqual(leavePushes.commitAuths, ['Bearer firebase-token']);
+
+  const leaderUser = {
+    ...user,
+    role: str('leader'),
+    groupIds: { arrayValue: { values: [str('G1')] } },
+    memberships: { mapValue: { fields: { G1: { mapValue: { fields: { groupName: str('Makeup'), role: str('leader') } } } } } }
+  };
+  const disbandPushes = setup(t, { user: leaderUser, legacyUsers: [] });
+  const disbandRes = await worker.fetch(request('/disband-group', { groupId: 'G1' }), env);
+  assert.equal(disbandRes.status, 200);
+  assert.deepEqual(disbandPushes.commitAuths, ['Bearer firebase-token']);
+  assert.equal(disbandPushes.commits.length, 1);
+  assert.ok(disbandPushes.commits[0].writes.some(w => w.update?.name?.endsWith('/groups/G1') && w.update.fields.active.booleanValue === false));
+});
+
+test('large group disband (> 148 others) commits member chunks before final leader detach and group deactivation', async t => {
+  const leaderUser = {
+    ...user,
+    role: str('leader'),
+    groupIds: { arrayValue: { values: [str('G1')] } },
+    memberships: { mapValue: { fields: { G1: { mapValue: { fields: { groupName: str('Makeup'), role: str('leader') } } } } } }
+  };
+  const manyLegacy = Array.from({ length: 155 }, (_, i) => doc(`users/m-${i}`, { ...user, name: str(`Member ${i}`) }));
+  const pushes = setup(t, { user: leaderUser, legacyUsers: manyLegacy });
+  const res = await worker.fetch(request('/disband-group', { groupId: 'G1' }), env);
+  assert.equal(res.status, 200);
+  assert.equal(pushes.commits.length, 3);
+  // First two commits are chunks of 150 and 5 non-leader members, without group deactivation
+  assert.equal(pushes.commits[0].writes.filter(w => w.delete).length, 150);
+  assert.equal(pushes.commits[1].writes.filter(w => w.delete).length, 5);
+  assert.equal(pushes.commits[0].writes.some(w => w.update?.name?.endsWith('/groups/G1')), false);
+  assert.equal(pushes.commits[1].writes.some(w => w.update?.name?.endsWith('/groups/G1')), false);
+  // Final commit detaches leader u1 and sets groups/G1 active: false
+  const finalWrites = pushes.commits[2].writes;
+  assert.ok(finalWrites.some(w => w.delete?.endsWith('/groups/G1/members/u1')));
+  assert.ok(finalWrites.some(w => w.update?.name?.endsWith('/groups/G1') && w.update.fields.active.booleanValue === false));
+});
+
+test('resume on already-inactive group falls back to admin-token when firebase-token receives 403 for remaining others', async t => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const account = {
+    project_id: 'test',
+    client_email: 'admin@test.iam.gserviceaccount.com',
+    private_key: privateKey.export({ type: 'pkcs8', format: 'pem' })
+  };
+  const cronEnv = { ...env, FIREBASE_SERVICE_ACCOUNT: JSON.stringify(account) };
+  const leaderUser = {
+    ...user,
+    role: str('leader'),
+    groupIds: { arrayValue: { values: [str('G1')] } },
+    memberships: { mapValue: { fields: { G1: { mapValue: { fields: { groupName: str('Makeup'), role: str('leader') } } } } } }
+  };
+  const pushes = setup(t, {
+    disbanded: true,
+    createdBy: 'u1',
+    user: leaderUser,
+    commitAuthHandler: (auth, body) => {
+      const touchesOther = (body.writes || []).some(w => w.delete?.endsWith('/members/G1-member'));
+      if (auth === 'Bearer firebase-token' && touchesOther) {
+        return Response.json({ error: { status: 'PERMISSION_DENIED', message: 'Group is inactive' } }, { status: 403 });
+      }
+      return null;
+    }
+  });
+  const firestoreFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (String(url) === 'https://oauth2.googleapis.com/token') {
+      return Response.json({ access_token: 'admin-token', expires_in: 3600 });
+    }
+    if (String(url).endsWith('/users/G1-member') || String(url).endsWith('/users/disabled')) {
+      return Response.json({ fields: { ...user } });
+    }
+    return firestoreFetch(url, init);
+  });
+
+  const res = await worker.fetch(request('/disband-group', { groupId: 'G1' }), cronEnv);
+  assert.equal(res.status, 200);
+  assert.deepEqual(pushes.commitAuths, ['Bearer firebase-token', 'Bearer admin-token', 'Bearer firebase-token']);
+  assert.equal(pushes.commits.length, 3);
+  assert.ok(pushes.commits[2].writes.some(w => w.delete?.endsWith('/groups/G1/members/u1')));
+});
+
+test('stale member doc whose user is no longer in group only emits delete write without user update', async t => {
+  const leaderUser = {
+    ...user,
+    role: str('leader'),
+    groupIds: { arrayValue: { values: [str('G1')] } },
+    memberships: { mapValue: { fields: { G1: { mapValue: { fields: { groupName: str('Makeup'), role: str('leader') } } } } } }
+  };
+  const staleUser = { name: str('Already Left'), active: bool(true), groupId: str('G2'), groupIds: { arrayValue: { values: [str('G2')] } } };
+  const pushes = setup(t, {
+    user: leaderUser,
+    legacyUsers: [],
+    subcollectionMembers: {
+      G1: [{ name: 'projects/test/databases/(default)/documents/groups/G1/members/stale-u', fields: { active: bool(true) } }]
+    }
+  });
+  const firestoreFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (String(url).endsWith('/users/stale-u')) {
+      return Response.json({ fields: staleUser });
+    }
+    return firestoreFetch(url, init);
+  });
+
+  const res = await worker.fetch(request('/disband-group', { groupId: 'G1' }), env);
+  assert.equal(res.status, 200);
+  const writes = pushes.commits[0].writes;
+  assert.ok(writes.some(w => w.delete?.endsWith('/groups/G1/members/stale-u')));
+  assert.equal(writes.some(w => w.update?.name?.endsWith('/users/stale-u')), false);
 });

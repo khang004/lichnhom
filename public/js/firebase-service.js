@@ -520,7 +520,9 @@ export function subscribeUsers(groupId, callback, onError) {
       emit();
     },
     (err) => {
-      console.error('Lỗi đồng bộ thành viên nhóm:', err);
+      if (err?.code !== 'permission-denied' || !onError) {
+        console.error('Lỗi đồng bộ thành viên nhóm:', err);
+      }
       membersLoaded = true;
       membersFromCache = false;
       emit();
@@ -631,7 +633,9 @@ export function subscribeAppointmentsRange(groupId, startDate, endDate, callback
       callback(list);
     },
     (err) => {
-      console.error('Lỗi đồng bộ lịch hẹn:', err);
+      if (err?.code !== 'permission-denied' || !onError) {
+        console.error('Lỗi đồng bộ lịch hẹn:', err);
+      }
       if (onError) onError(err);
     }
   );

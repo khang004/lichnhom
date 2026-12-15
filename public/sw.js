@@ -1,4 +1,4 @@
-const CACHE_NAME = 'makeup-calendar-a6634881';
+const CACHE_NAME = 'makeup-calendar-6f4b8b90';
 const APP_SHELL = [
   './',
   './index.html',
@@ -11,6 +11,7 @@ const APP_SHELL = [
   './js/timezone.js',
   './js/lunar-vn.js',
   './js/holidays.js',
+  './js/noel.js',
   './js/firebase-service.js',
   './js/push-config.js',
   './js/share-card.js',
@@ -38,13 +39,13 @@ self.addEventListener('message', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      await self.clients.claim();
       const keys = await caches.keys();
       await Promise.all(
         keys
           .filter((key) => key.startsWith('makeup-calendar-') && key !== CACHE_NAME)
           .map((key) => caches.delete(key))
       );
+      await self.clients.claim();
     })()
   );
 });

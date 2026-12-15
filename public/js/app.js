@@ -1288,6 +1288,7 @@ async function handleSyncPermissionError(err, fallbackPrefix, groupId, uid) {
         return;
       }
       if (result.status === 'rules-mismatch') {
+        console.error(`${fallbackPrefix}:`, err);
         showToast('Thiếu quyền Firestore (firestore.rules). Hãy triển khai lại firestore.rules lên Firebase Console hoặc chạy firebase deploy --only firestore.', 'error');
         return;
       }
@@ -1307,6 +1308,7 @@ async function handleSyncPermissionError(err, fallbackPrefix, groupId, uid) {
         showToast('Tài khoản của bạn đã bị tạm khoá.', 'error');
         return;
       }
+      console.error(`${fallbackPrefix}:`, err);
       showToast(`${fallbackPrefix}: ${err?.message || 'Missing or insufficient permissions.'}`, 'error');
     } finally {
       setTimeout(() => { syncPermRecoveryPromise = null; }, 2000);
@@ -3071,11 +3073,15 @@ function bindEvents() {
   }
 
   document.getElementById('btn-leave-group')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-leave-group');
+    if (btn?.disabled) return;
     const user = state.currentUser;
     if (!user?.uid || !user?.groupId) return;
     const ok = await askConfirm('Rời nhóm', `Bạn có chắc muốn rời khỏi nhóm "${user.groupName || user.groupId}"?`, 'Rời nhóm');
     if (!ok) return;
     const leavingGroupId = user.groupId;
+    if (btn) btn.disabled = true;
+    clearSubscriptions();
     try {
       const res = await callGroupActionViaWorker('leave-group', { groupId: leavingGroupId });
       if (res.fallback) {
@@ -3083,14 +3089,27 @@ function bindEvents() {
       }
       saveSelectedScope(user.uid, '');
       closeModal('team-modal');
-      clearSubscriptions();
+      if (!state.currentUser?.groupId || state.currentUser.groupId === leavingGroupId) {
+        clearSubscriptions();
+      }
       showToast('Đã rời nhóm.', 'success');
     } catch (err) {
+      if (
+        state.currentUser?.uid === user.uid &&
+        (state.currentUser?.groupId === leavingGroupId || state.viewScopeId === 'ALL_MY_GROUPS') &&
+        !state.unsubUsers
+      ) {
+        void startRealtimeData();
+      }
       showToast(err.message || 'Không thể rời nhóm.', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 
   document.getElementById('btn-disband-group')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-disband-group');
+    if (btn?.disabled) return;
     const user = state.currentUser;
     if (!user?.uid || !user?.groupId || user.role !== 'leader') return;
     const ok = await askConfirm(
@@ -3100,6 +3119,8 @@ function bindEvents() {
     );
     if (!ok) return;
     const targetGroupId = user.groupId;
+    if (btn) btn.disabled = true;
+    clearSubscriptions();
     try {
       const res = await callGroupActionViaWorker('disband-group', { groupId: targetGroupId });
       if (res.fallback) {
@@ -3107,10 +3128,21 @@ function bindEvents() {
       }
       saveSelectedScope(user.uid, '');
       closeModal('team-modal');
-      clearSubscriptions();
+      if (!state.currentUser?.groupId || state.currentUser.groupId === targetGroupId) {
+        clearSubscriptions();
+      }
       showToast('Đã giải tán nhóm.', 'success');
     } catch (err) {
+      if (
+        state.currentUser?.uid === user.uid &&
+        (state.currentUser?.groupId === targetGroupId || state.viewScopeId === 'ALL_MY_GROUPS') &&
+        !state.unsubUsers
+      ) {
+        void startRealtimeData();
+      }
       showToast(err.message || 'Không thể giải tán nhóm.', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 

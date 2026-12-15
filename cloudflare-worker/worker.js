@@ -19,16 +19,35 @@ async function optionalDocumentData(env, token, path) {
   if (!response.ok) throw Object.assign(new Error('Không đọc được hồ sơ thành viên (HTTP ' + response.status + ').'), { status: 502 });
   return (await response.json()).fields || {};
 }
-async function commitWrites(env, adminToken, writes) {
-  if (!writes.length) return;
+async function commitWritesWithToken(env, token, writes) {
   const response = await fetch(firestoreUrl(env) + ':commit', {
     method: 'POST',
-    headers: { Authorization: 'Bearer ' + adminToken, 'Content-Type': 'application/json' },
+    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
     body: JSON.stringify({ writes })
   });
-  if (!response.ok) {
-    throw Object.assign(new Error('Không thể cập nhật dữ liệu nhóm trên Firestore (HTTP ' + response.status + ').'), { status: 502 });
+  if (response.ok) return { ok: true, status: response.status, detail: '' };
+  let detail = '';
+  try {
+    detail = (await response.text()).slice(0, 400);
+  } catch {}
+  return { ok: false, status: response.status, detail };
+}
+async function commitWrites(env, userToken, adminToken, writes) {
+  if (!writes.length) return;
+  const primary = await commitWritesWithToken(env, userToken, writes);
+  if (primary.ok) return;
+  let fallback = null;
+  if (primary.status === 403 && adminToken) {
+    fallback = await commitWritesWithToken(env, adminToken, writes);
+    if (fallback.ok) return;
   }
+  const status = fallback ? fallback.status : primary.status;
+  console.error('firestore_commit_failed', {
+    primaryStatus: primary.status,
+    primaryDetail: primary.detail,
+    ...(fallback ? { fallbackStatus: fallback.status, fallbackDetail: fallback.detail } : {})
+  });
+  throw Object.assign(new Error('Không thể cập nhật dữ liệu nhóm trên Firestore (HTTP ' + status + ').'), { status: 502 });
 }
 async function queryDocuments(env, token, collectionId, where) {
   const response = await fetch(firestoreUrl(env) + ':runQuery', {
@@ -140,7 +159,7 @@ async function sendPushBestEffort(env, recipients, eventKey, title, message, gro
 function buildDetachWrites(env, memberUid, uFields, groupId) {
   const root = firestoreRootPath(env);
   const deleteMemberWrite = { delete: `${root}/groups/${groupId}/members/${memberUid}` };
-  if (!uFields) return [deleteMemberWrite];
+  if (!uFields || !userInGroup(uFields, groupId)) return [deleteMemberWrite];
 
   const membershipsFields = { ...(uFields.memberships?.mapValue?.fields || {}) };
   const legacyGid = text(uFields, 'groupId');
@@ -180,22 +199,30 @@ function buildDetachWrites(env, memberUid, uFields, groupId) {
   const userUpdateWrite = {
     update: { name: `${root}/users/${memberUid}`, fields },
     updateMask: { fieldPaths },
+    currentDocument: { exists: true },
     updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }]
   };
   return [userUpdateWrite, deleteMemberWrite];
 }
-async function handleServerGroupAction(env, uid, path, body) {
+async function tryGetAdminToken(env) {
+  if (!env.FIREBASE_SERVICE_ACCOUNT) return null;
+  try {
+    return await scheduledToken(env);
+  } catch (err) {
+    console.warn('service_account_token_unavailable', { message: err?.message });
+    return null;
+  }
+}
+async function handleServerGroupAction(env, userToken, uid, path, body) {
   if (typeof body.groupId !== 'string' || !/^[A-Za-z0-9_-]{2,24}$/.test(body.groupId)) {
     return { error: 'Mã nhóm không hợp lệ.', status: 400 };
   }
   const groupId = body.groupId;
-  if (!env.FIREBASE_SERVICE_ACCOUNT) {
-    return { error: 'Worker chưa cấu hình FIREBASE_SERVICE_ACCOUNT cho tác vụ nhóm.', status: 503 };
-  }
-  const adminToken = await scheduledToken(env);
+  const adminToken = await tryGetAdminToken(env);
+  const readToken = adminToken || userToken;
   const [user, group] = await Promise.all([
-    documentData(env, adminToken, 'users/' + encodeURIComponent(uid)),
-    documentData(env, adminToken, 'groups/' + encodeURIComponent(groupId))
+    documentData(env, readToken, 'users/' + encodeURIComponent(uid)),
+    documentData(env, readToken, 'groups/' + encodeURIComponent(groupId))
   ]);
   const actor = text(user, 'name', 'Thành viên').slice(0, 100);
   const actorRole = userRoleInGroup(user, groupId);
@@ -211,9 +238,9 @@ async function handleServerGroupAction(env, uid, path, body) {
     if (actorRole === 'leader') {
       return { error: 'Trưởng nhóm không thể rời nhóm.', status: 403 };
     }
-    const recipients = (await groupRecipients(env, adminToken, groupId)).filter(id => id !== uid);
+    const recipients = (await groupRecipients(env, readToken, groupId)).filter(id => id !== uid);
     const leftKey = 'left:' + groupId + ':' + uid + ':' + (userJoinedAtInGroup(user, groupId) || Math.floor(Date.now() / 60000));
-    await commitWrites(env, adminToken, buildDetachWrites(env, uid, user, groupId));
+    await commitWrites(env, userToken, adminToken, buildDetachWrites(env, uid, user, groupId));
     const pushWarning = await sendPushBestEffort(
       env,
       recipients,
@@ -233,22 +260,25 @@ async function handleServerGroupAction(env, uid, path, body) {
     return { error: 'Chỉ trưởng nhóm mới có thể giải tán nhóm.', status: 403 };
   }
 
-  const recipients = (await groupRecipients(env, adminToken, groupId)).filter(id => id !== uid);
   const root = firestoreRootPath(env);
-  if (!isAlreadyInactive) {
-    await commitWrites(env, adminToken, [
-      {
-        update: { name: `${root}/groups/${groupId}`, fields: { active: { booleanValue: false } } },
-        updateMask: { fieldPaths: ['active'] }
-      }
+  const groupDeactivateWrite = {
+    update: { name: `${root}/groups/${groupId}`, fields: { active: { booleanValue: false } } },
+    updateMask: { fieldPaths: ['active'] },
+    currentDocument: { exists: true }
+  };
+
+  let recipients = [];
+  let memberDocs = [];
+  let legacyUsers = [];
+  let multiUsers = [];
+  if (!isAlreadyInactive || adminToken) {
+    [recipients, memberDocs, legacyUsers, multiUsers] = await Promise.all([
+      groupRecipients(env, readToken, groupId).then(ids => ids.filter(id => id !== uid)),
+      listGroupMemberDocs(env, readToken, groupId),
+      queryDocuments(env, readToken, 'users', equal('groupId', groupId)),
+      adminToken ? queryDocuments(env, adminToken, 'users', arrayContains('groupIds', groupId)) : Promise.resolve([])
     ]);
   }
-
-  const [memberDocs, legacyUsers, multiUsers] = await Promise.all([
-    listGroupMemberDocs(env, adminToken, groupId),
-    queryDocuments(env, adminToken, 'users', equal('groupId', groupId)),
-    queryDocuments(env, adminToken, 'users', arrayContains('groupIds', groupId))
-  ]);
 
   const prefetchedUsers = new Map();
   const uidSet = new Set();
@@ -261,21 +291,51 @@ async function handleServerGroupAction(env, uid, path, body) {
     uidSet.add(d.id);
     prefetchedUsers.set(d.id, d.fields || {});
   }
+  if (userInGroup(user, groupId)) {
+    uidSet.add(uid);
+    prefetchedUsers.set(uid, user);
+  }
+
+  const detachWritesFor = async (memberUid) => {
+    let uFields = prefetchedUsers.has(memberUid) ? prefetchedUsers.get(memberUid) : undefined;
+    if (uFields === undefined) {
+      uFields = memberUid === uid
+        ? user
+        : await optionalDocumentData(env, readToken, 'users/' + encodeURIComponent(memberUid));
+    }
+    return buildDetachWrites(env, memberUid, uFields, groupId);
+  };
 
   const others = [...uidSet].filter(id => id !== uid);
-  const orderedUids = uidSet.has(uid) ? [...others, uid] : others;
+  const totalDetached = others.length + (uidSet.has(uid) ? 1 : 0);
 
-  for (let i = 0; i < orderedUids.length; i += 150) {
-    const chunk = orderedUids.slice(i, i + 150);
+  if (!isAlreadyInactive && others.length <= 148) {
     const writes = [];
-    for (const memberUid of chunk) {
-      let uFields = prefetchedUsers.has(memberUid) ? prefetchedUsers.get(memberUid) : undefined;
-      if (uFields === undefined) {
-        uFields = await optionalDocumentData(env, adminToken, 'users/' + encodeURIComponent(memberUid));
-      }
-      writes.push(...buildDetachWrites(env, memberUid, uFields, groupId));
+    for (const memberUid of others) {
+      writes.push(...(await detachWritesFor(memberUid)));
     }
-    await commitWrites(env, adminToken, writes);
+    if (uidSet.has(uid)) {
+      writes.push(...(await detachWritesFor(uid)));
+    }
+    writes.push(groupDeactivateWrite);
+    await commitWrites(env, userToken, adminToken, writes);
+  } else {
+    for (let i = 0; i < others.length; i += 150) {
+      const chunk = others.slice(i, i + 150);
+      const writes = [];
+      for (const memberUid of chunk) {
+        writes.push(...(await detachWritesFor(memberUid)));
+      }
+      await commitWrites(env, userToken, adminToken, writes);
+    }
+    const finalWrites = [];
+    if (uidSet.has(uid)) {
+      finalWrites.push(...(await detachWritesFor(uid)));
+    }
+    if (!isAlreadyInactive) {
+      finalWrites.push(groupDeactivateWrite);
+    }
+    await commitWrites(env, userToken, adminToken, finalWrites);
   }
 
   const pushWarning = await sendPushBestEffort(
@@ -286,7 +346,7 @@ async function handleServerGroupAction(env, uid, path, body) {
     actor + ' đã giải tán nhóm ' + groupName + '.',
     groupId
   );
-  return { ok: true, detachedCount: orderedUids.length, ...(pushWarning ? { pushWarning } : {}) };
+  return { ok: true, detachedCount: totalDetached, ...(pushWarning ? { pushWarning } : {}) };
 }
 function text(fields, key, fallback = '') { return fields[key]?.stringValue || fallback; }
 function displayDate(date) { return date.split('-').reverse().join('/'); }
@@ -448,7 +508,7 @@ export default {
       try { body = JSON.parse(raw); } catch { return reply({ error: 'JSON không hợp lệ.' }, 400, headers); }
       if (!body || typeof body !== 'object' || Array.isArray(body)) return reply({ error: 'JSON không hợp lệ.' }, 400, headers);
       const result = (path === '/leave-group' || path === '/disband-group')
-        ? await handleServerGroupAction(env, account.localId, path, body)
+        ? await handleServerGroupAction(env, token, account.localId, path, body)
         : await notifyEvent(env, token, account.localId, path, body);
       return reply(result, result.status || 200, headers);
     } catch (error) {

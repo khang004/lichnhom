@@ -9,7 +9,58 @@ export function registerAppUpdates() {
   let dismissed = false;
   let lastCheck = 0;
   let checking = false;
+  let updating = false;
   let hadController = Boolean(navigator.serviceWorker.controller);
+  const watchedWorkers = typeof WeakSet === 'function' ? new WeakSet() : null;
+
+  try {
+    if (typeof URL === 'function' && window.location?.href && window.history?.replaceState) {
+      const currentUrl = new URL(window.location.href);
+      if (currentUrl.searchParams.has('_v')) {
+        currentUrl.searchParams.delete('_v');
+        window.history.replaceState(null, '', currentUrl.toString());
+      }
+    }
+  } catch (_) {}
+
+  const reloadToLatest = () => {
+    try {
+      if (typeof URL === 'function' && window.location?.href && typeof window.location.replace === 'function') {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set('_v', String(Date.now()));
+        window.location.replace(nextUrl.toString());
+        return;
+      }
+    } catch (_) {}
+    window.location.reload();
+  };
+
+  const setUpdatingState = () => {
+    if (updateButton) {
+      updateButton.disabled = true;
+      updateButton.textContent = 'Đang cập nhật...';
+    }
+  };
+
+  const activateWaitingAndReload = (waiting) => {
+    let reloaded = false;
+    let fallbackTimer;
+    const doReload = () => {
+      if (reloaded) return;
+      reloaded = true;
+      clearTimeout(fallbackTimer);
+      reloadToLatest();
+    };
+    setUpdatingState();
+    navigator.serviceWorker.addEventListener('controllerchange', doReload, { once: true });
+    waiting.addEventListener?.('statechange', () => {
+      if (waiting.state === 'activated') doReload();
+    });
+    try {
+      waiting.postMessage({ type: 'SKIP_WAITING' });
+    } catch (_) {}
+    fallbackTimer = setTimeout(doReload, 4000);
+  };
 
   const show = () => {
     if (!updateAvailable || dismissed || document.visibilityState === 'hidden' || !dialog || dialog.open) return;
@@ -29,26 +80,48 @@ export function registerAppUpdates() {
   });
   dialog?.addEventListener('close', () => document.documentElement.classList.remove('update-dialog-open'));
   updateButton?.addEventListener('click', () => {
+    if (updating) return;
+    updating = true;
     const waiting = registration?.waiting;
     if (waiting) {
-      let reloaded = false;
-      const doReload = () => {
-        if (reloaded) return;
-        reloaded = true;
-        window.location.reload();
-      };
-      if (updateButton) {
-        updateButton.disabled = true;
-        updateButton.textContent = 'Đang cập nhật...';
-      }
-      navigator.serviceWorker.addEventListener('controllerchange', doReload, { once: true });
-      try {
-        waiting.postMessage({ type: 'SKIP_WAITING' });
-      } catch (_) {}
-      setTimeout(doReload, 2500);
+      activateWaitingAndReload(waiting);
       return;
     }
-    window.location.reload();
+    const installing = registration?.installing;
+    if (installing) {
+      setUpdatingState();
+      let settled = false;
+      let installTimer;
+      const finishInstall = () => {
+        if (settled) return;
+        if (registration?.waiting) {
+          settled = true;
+          clearTimeout(installTimer);
+          activateWaitingAndReload(registration.waiting);
+          return;
+        }
+        if (installing.state === 'installed') {
+          settled = true;
+          clearTimeout(installTimer);
+          activateWaitingAndReload(installing);
+          return;
+        }
+        if (installing.state === 'activated') {
+          settled = true;
+          clearTimeout(installTimer);
+          reloadToLatest();
+        }
+      };
+      installing.addEventListener?.('statechange', finishInstall);
+      finishInstall();
+      installTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        reloadToLatest();
+      }, 6000);
+      return;
+    }
+    reloadToLatest();
   });
 
   const readWorkerVersion = worker => new Promise(resolve => {
@@ -106,16 +179,21 @@ export function registerAppUpdates() {
     void check();
   };
 
+  const watchInstalling = (worker) => {
+    if (!worker || watchedWorkers?.has(worker)) return;
+    watchedWorkers?.add(worker);
+    worker.addEventListener?.('statechange', () => {
+      if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+        void detect(true);
+      }
+    });
+  };
+
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(async reg => {
     registration = reg;
+    watchInstalling(reg.installing);
     reg.addEventListener?.('updatefound', () => {
-      const installing = reg.installing;
-      if (!installing) return;
-      installing.addEventListener?.('statechange', () => {
-        if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-          void detect(true);
-        }
-      });
+      watchInstalling(reg.installing);
     });
     await check();
   }).catch(error => console.warn('Không thể đăng ký Service Worker:', error));
