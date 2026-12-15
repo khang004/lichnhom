@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#b82e64" />
-  <meta name="app-version" content="makeup-calendar-v137" />
+  <meta name="app-version" content="makeup-calendar-v138" />
   <meta name="description" content="Ứng dụng đặt và quản lý lịch làm việc theo thời gian thực cho nhóm" />
   <meta property="og:title" content="Lịch Nhóm" />
   <meta property="og:description" content="Ứng dụng đặt và quản lý lịch làm việc theo thời gian thực cho nhóm" />
@@ -66,7 +66,16 @@
       <h1>Lịch Nhóm</h1>
       <p class="login-subtitle">Lịch làm việc chung theo thời gian thực</p>
 
-      <p id="login-invite-banner" class="login-invite-banner hidden"></p>
+      <div id="login-invite-banner" class="login-invite-banner hidden">
+        <div id="login-invite-text" class="login-invite-text"></div>
+        <div id="login-invite-actions" class="login-invite-actions hidden">
+          <strong id="login-invite-code-pill" class="login-invite-code-pill"></strong>
+          <button id="btn-copy-login-invite" type="button" class="btn btn-outline btn-sm">
+            <span class="material-symbols-outlined ms-sm">content_copy</span>
+            <span>Copy mã</span>
+          </button>
+        </div>
+      </div>
       <div class="view-switch auth-tabs" role="group" aria-label="Đăng nhập hoặc Đăng ký">
         <button id="btn-auth-tab-login" type="button" class="view-switch-btn active">Đăng nhập</button>
         <button id="btn-auth-tab-register" type="button" class="view-switch-btn">Đăng ký</button>
@@ -165,7 +174,28 @@
         </div>
         <div id="setup-join-box" class="form-group hidden">
           <label for="setup-invite-code">Mã mời hoặc link nhóm (do Trưởng nhóm gửi)</label>
-          <input id="setup-invite-code" autocapitalize="none" spellcheck="false" autocomplete="off" type="text" placeholder="Nhập mã LN-... hoặc dán link mời" />
+          <div class="invite-input-row">
+            <input id="setup-invite-code" autocapitalize="none" spellcheck="false" autocomplete="off" type="text" placeholder="Nhập mã LN-... hoặc dán link mời" />
+            <button id="btn-paste-invite" type="button" class="btn btn-outline btn-sm">Dán</button>
+          </div>
+          <div class="setup-qr-tools">
+            <button id="btn-scan-qr-camera" type="button" class="btn btn-outline btn-sm">
+              <span class="material-symbols-outlined ms-sm">qr_code_scanner</span>
+              <span>Quét QR</span>
+            </button>
+            <button id="btn-pick-qr-file" type="button" class="btn btn-outline btn-sm">
+              <span class="material-symbols-outlined ms-sm">photo_library</span>
+              <span>Chọn ảnh QR</span>
+            </button>
+            <input id="qr-file-input" type="file" accept="image/*" class="hidden" />
+          </div>
+          <div id="qr-scanner-box" class="qr-scanner-box hidden">
+            <video id="qr-camera-video" class="qr-camera-video" playsinline muted autoplay></video>
+            <div class="qr-scanner-bar">
+              <span>Đưa mã QR vào giữa khung hình</span>
+              <button id="btn-stop-qr-camera" type="button" class="btn btn-outline btn-sm">Tắt camera</button>
+            </div>
+          </div>
         </div>
         <p id="group-setup-error" class="form-error hidden"></p>
         <div class="modal-actions">

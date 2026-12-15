@@ -28,7 +28,7 @@ import { clearHolidayDecorations, initHolidayDecorations, syncHolidayForDates } 
 import { initMobileInputs } from './mobile-inputs.js';
 import { isPushConfigured, PUSH_CONFIG } from './push-config.js';
 import { drawScheduleShareCard } from './share-card.js';
-import { renderGroupQrCard } from './qr.js';
+import { decodeQrFromImageData, renderGroupQrCard } from './qr.js';
 import { addDays, getCurrentYearMonthVN, getGridDateRange, getTodayVN, getWeekDays } from './timezone.js';
 
 const SAVED_LOGIN_KEY = 'makeup_saved_login';
@@ -63,14 +63,36 @@ function savePendingInvite(code) {
   } catch (_) {}
 }
 
+function isStandalonePwa() {
+  return Boolean(
+    window.matchMedia?.('(display-mode: standalone)')?.matches ||
+    window.navigator?.standalone === true
+  );
+}
+
+function isInAppBrowser() {
+  const ua = navigator.userAgent || '';
+  return /Zalo|FBAN|FBAV|Messenger|Instagram|Line|TikTok/i.test(ua);
+}
+
+function cleanInviteQueryParam() {
+  try {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('invite')) return;
+    url.searchParams.delete('invite');
+    window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+  } catch (_) {}
+}
+
 function captureInviteFromUrl() {
   try {
     const url = new URL(window.location.href);
     const invite = extractInviteFromInput(url.searchParams.get('invite') || '');
     if (!invite) return readPendingInvite();
     savePendingInvite(invite);
-    url.searchParams.delete('invite');
-    window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+    if (isStandalonePwa()) {
+      cleanInviteQueryParam();
+    }
     return invite;
   } catch (_) {
     return readPendingInvite();
@@ -79,14 +101,26 @@ function captureInviteFromUrl() {
 
 function syncLoginInviteBanner() {
   const banner = document.getElementById('login-invite-banner');
+  const textEl = document.getElementById('login-invite-text');
+  const actionsEl = document.getElementById('login-invite-actions');
+  const pillEl = document.getElementById('login-invite-code-pill');
   if (!banner) return;
   const code = readPendingInvite();
   if (!code) {
-    banner.textContent = '';
+    if (textEl) textEl.textContent = '';
+    actionsEl?.classList.add('hidden');
     banner.classList.add('hidden');
     return;
   }
-  banner.textContent = `Bạn được mời vào nhóm (${code}). Đăng nhập hoặc đăng ký để tự động tham gia nhóm.`;
+  if (pillEl) pillEl.textContent = code;
+  actionsEl?.classList.remove('hidden');
+  if (textEl) {
+    if (!isStandalonePwa() && (isInAppBrowser() || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || ''))) {
+      textEl.textContent = 'Bạn được mời vào nhóm. Nếu đã cài app Lịch Nhóm, hãy Copy mã rồi mở app → Tham gia nhóm (hoặc đăng nhập ngay bên dưới):';
+    } else {
+      textEl.textContent = 'Bạn được mời vào nhóm. Đăng nhập hoặc đăng ký để tự động tham gia:';
+    }
+  }
   banner.classList.remove('hidden');
 }
 
@@ -176,12 +210,14 @@ async function tryAutoJoinPendingInvite(user) {
     try {
       const info = await assignGroupToCurrentUser({ uid: user.uid, mode: 'join', inviteCode });
       savePendingInvite('');
+      cleanInviteQueryParam();
       syncLoginInviteBanner();
       void notifyGroupViaWorker('joined', {});
       showToast(`Đã tự động tham gia nhóm ${info.groupName}!`, 'success');
       return true;
     } catch (err) {
       savePendingInvite('');
+      cleanInviteQueryParam();
       syncLoginInviteBanner();
       const msg =
         err.code === 'permission-denied'
@@ -929,14 +965,47 @@ function showScreen(screenName) {
 }
 
 function bindEvents() {
+  let qrMediaStream = null;
+  let qrScanTimer = 0;
+  const stopQrCamera = () => {
+    if (qrScanTimer) {
+      clearTimeout(qrScanTimer);
+      qrScanTimer = 0;
+    }
+    if (qrMediaStream) {
+      qrMediaStream.getTracks().forEach((t) => t.stop());
+      qrMediaStream = null;
+    }
+    const videoEl = document.getElementById('qr-camera-video');
+    if (videoEl) videoEl.srcObject = null;
+    document.getElementById('qr-scanner-box')?.classList.add('hidden');
+  };
+
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
-    btn.addEventListener('click', () => closeModal(btn.getAttribute('data-close-modal')));
+    btn.addEventListener('click', () => {
+      const targetId = btn.getAttribute('data-close-modal');
+      if (targetId === 'group-setup-modal') stopQrCamera();
+      closeModal(targetId);
+    });
   });
   document.querySelectorAll('.modal-backdrop').forEach((backdrop) => {
     backdrop.addEventListener('click', (e) => {
       if (backdrop.dataset.locked === '1') return;
-      if (e.target === backdrop) closeModal(backdrop.id);
+      if (e.target === backdrop) {
+        if (backdrop.id === 'group-setup-modal') stopQrCamera();
+        closeModal(backdrop.id);
+      }
     });
+  });
+
+  document.getElementById('btn-copy-login-invite')?.addEventListener('click', async () => {
+    const code = readPendingInvite();
+    if (!code) return;
+    if (await copyTextReliable(code)) {
+      showToast(`Đã copy mã mời: ${code}. Mở app Lịch Nhóm → Tham gia nhóm để dán vào.`, 'success');
+    } else {
+      showToast(`Mã mời nhóm của bạn là: ${code}`, 'info');
+    }
   });
 
   // Cài đặt: Thông báo & Giao diện (4 Theme)
@@ -2251,6 +2320,7 @@ function bindEvents() {
   const switchSetupMode = (mode) => {
     setupGroupMode = mode;
     const isCreate = mode === 'create';
+    if (isCreate) stopQrCamera();
     document.getElementById('btn-setup-mode-create').classList.toggle('active', isCreate);
     document.getElementById('btn-setup-mode-join').classList.toggle('active', !isCreate);
     document.getElementById('setup-create-box').classList.toggle('hidden', !isCreate);
@@ -2258,6 +2328,131 @@ function bindEvents() {
   };
   document.getElementById('btn-setup-mode-create').addEventListener('click', () => switchSetupMode('create'));
   document.getElementById('btn-setup-mode-join').addEventListener('click', () => switchSetupMode('join'));
+
+  const submitDecodedQrInvite = (rawText) => {
+    const code = extractInviteFromInput(rawText);
+    if (!code) return false;
+    const codeInput = document.getElementById('setup-invite-code');
+    if (codeInput) codeInput.value = code;
+    stopQrCamera();
+    showToast(`Đã nhận mã nhóm ${code}, đang tham gia...`, 'info');
+    document.getElementById('group-setup-form')?.requestSubmit();
+    return true;
+  };
+
+  const decodeQrFromSource = async (source, width, height) => {
+    if (typeof window.BarcodeDetector === 'function') {
+      try {
+        const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+        const found = await detector.detect(source);
+        const val = found?.find((r) => r.rawValue)?.rawValue;
+        if (val) return val;
+      } catch (_) {}
+    }
+    const maxSide = 720;
+    const scale = Math.min(1, maxSide / Math.max(width || 1, height || 1));
+    const cw = Math.max(1, Math.round((width || 320) * scale));
+    const ch = Math.max(1, Math.round((height || 320) * scale));
+    const cv = document.createElement('canvas');
+    cv.width = cw;
+    cv.height = ch;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(source, 0, 0, cw, ch);
+    return decodeQrFromImageData(ctx.getImageData(0, 0, cw, ch));
+  };
+
+  document.getElementById('btn-paste-invite')?.addEventListener('click', async () => {
+    const codeInput = document.getElementById('setup-invite-code');
+    if (!codeInput) return;
+    try {
+      if (navigator.clipboard?.readText) {
+        const txt = await navigator.clipboard.readText();
+        const code = extractInviteFromInput(txt);
+        if (code) {
+          codeInput.value = code;
+          showToast(`Đã dán mã mời: ${code}`, 'success');
+          return;
+        }
+      }
+    } catch (_) {}
+    codeInput.focus();
+    showToast('Hãy giữ vào ô nhập và chọn Dán.', 'info');
+  });
+
+  document.getElementById('btn-pick-qr-file')?.addEventListener('click', () => {
+    document.getElementById('qr-file-input')?.click();
+  });
+
+  document.getElementById('qr-file-input')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const errEl = document.getElementById('group-setup-error');
+    errEl?.classList.add('hidden');
+    try {
+      const img = new Image();
+      const objUrl = URL.createObjectURL(file);
+      await new Promise((resolve, reject) => {
+        img.onload = resolve;
+        img.onerror = () => reject(new Error('Không đọc được file ảnh.'));
+        img.src = objUrl;
+      });
+      URL.revokeObjectURL(objUrl);
+      const decoded = await decodeQrFromSource(img, img.naturalWidth, img.naturalHeight);
+      if (!decoded || !submitDecodedQrInvite(decoded)) {
+        if (errEl) {
+          errEl.textContent = 'Không tìm thấy mã QR nhóm hợp lệ trong ảnh này. Hãy chọn ảnh rõ nét hơn hoặc nhập mã LN-...';
+          errEl.classList.remove('hidden');
+        }
+      }
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err.message || 'Không thể đọc ảnh mã QR.';
+        errEl.classList.remove('hidden');
+      }
+    }
+  });
+
+  document.getElementById('btn-stop-qr-camera')?.addEventListener('click', stopQrCamera);
+
+  document.getElementById('btn-scan-qr-camera')?.addEventListener('click', async () => {
+    const errEl = document.getElementById('group-setup-error');
+    const box = document.getElementById('qr-scanner-box');
+    const videoEl = document.getElementById('qr-camera-video');
+    errEl?.classList.add('hidden');
+    if (qrMediaStream) {
+      stopQrCamera();
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || !videoEl || !box) {
+      showToast('Thiết bị không mở được camera trực tiếp. Hãy dùng "Chọn ảnh QR".', 'info');
+      return;
+    }
+    try {
+      qrMediaStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false
+      });
+      videoEl.srcObject = qrMediaStream;
+      await videoEl.play();
+      box.classList.remove('hidden');
+
+      const scanLoop = async () => {
+        if (!qrMediaStream) return;
+        if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+          try {
+            const decoded = await decodeQrFromSource(videoEl, videoEl.videoWidth, videoEl.videoHeight);
+            if (decoded && submitDecodedQrInvite(decoded)) return;
+          } catch (_) {}
+        }
+        qrScanTimer = setTimeout(scanLoop, 320);
+      };
+      qrScanTimer = setTimeout(scanLoop, 300);
+    } catch (_) {
+      stopQrCamera();
+      showToast('Không có quyền camera hoặc thiết bị chặn camera. Hãy dùng "Chọn ảnh QR" hoặc dán mã.', 'error');
+    }
+  });
 
   document.getElementById('btn-banner-create-group').addEventListener('click', () => {
     switchSetupMode('create');
@@ -2289,6 +2484,10 @@ function bindEvents() {
         groupName: document.getElementById('setup-group-name').value,
         inviteCode: document.getElementById('setup-invite-code').value
       });
+      stopQrCamera();
+      savePendingInvite('');
+      cleanInviteQueryParam();
+      syncLoginInviteBanner();
       closeModal('group-setup-modal');
       if (setupGroupMode === 'join') void notifyGroupViaWorker('joined', {});
       showToast(`Đã vào nhóm ${info.groupName}!`, 'success');
@@ -2353,6 +2552,16 @@ function subscribeMonthAppointments() {
 function bootstrap() {
   captureInviteFromUrl();
   syncLoginInviteBanner();
+  if (window.launchQueue?.setConsumer) {
+    window.launchQueue.setConsumer((launchParams) => {
+      if (!launchParams?.targetURL) return;
+      const code = extractInviteFromInput(launchParams.targetURL);
+      if (!code) return;
+      savePendingInvite(code);
+      syncLoginInviteBanner();
+      if (state.currentUser) void tryAutoJoinPendingInvite(state.currentUser);
+    });
+  }
   registerAppUpdates();
   initMobileInputs();
 

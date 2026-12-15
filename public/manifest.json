@@ -3,8 +3,13 @@
   "short_name": "Lịch Nhóm",
   "description": "Ứng dụng đặt và quản lý lịch làm việc theo thời gian thực cho nhóm.",
   "lang": "vi",
+  "id": "./",
   "start_url": ".",
   "scope": ".",
+  "handle_links": "preferred",
+  "launch_handler": {
+    "client_mode": ["navigate-existing", "auto"]
+  },
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#f8dbe4",
