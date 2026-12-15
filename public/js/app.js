@@ -104,19 +104,34 @@ function syncLoginInviteBanner() {
   const textEl = document.getElementById('login-invite-text');
   const actionsEl = document.getElementById('login-invite-actions');
   const pillEl = document.getElementById('login-invite-code-pill');
+  const extBtn = document.getElementById('btn-open-external-app');
   if (!banner) return;
   const code = readPendingInvite();
   if (!code) {
     if (textEl) textEl.textContent = '';
     actionsEl?.classList.add('hidden');
+    extBtn?.classList.add('hidden');
     banner.classList.add('hidden');
     return;
   }
   if (pillEl) pillEl.textContent = code;
   actionsEl?.classList.remove('hidden');
+  const ua = navigator.userAgent || '';
+  const isAndroid = /Android/i.test(ua);
+  const inApp = isInAppBrowser();
+  if (extBtn) {
+    if (!isStandalonePwa() && isAndroid && inApp) {
+      const inviteUrl = buildGroupInviteUrl(code);
+      const u = new URL(inviteUrl);
+      extBtn.href = `intent://${u.host}${u.pathname}${u.search}#Intent;scheme=https;action=android.intent.action.VIEW;category=android.intent.category.BROWSABLE;S.browser_fallback_url=${encodeURIComponent(inviteUrl)};end`;
+      extBtn.classList.remove('hidden');
+    } else {
+      extBtn.classList.add('hidden');
+    }
+  }
   if (textEl) {
-    if (!isStandalonePwa() && (isInAppBrowser() || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || ''))) {
-      textEl.textContent = 'Bạn được mời vào nhóm. Nếu đã cài app Lịch Nhóm, hãy Copy mã rồi mở app → Tham gia nhóm (hoặc đăng nhập ngay bên dưới):';
+    if (!isStandalonePwa() && (inApp || /Android|iPhone|iPad|iPod/i.test(ua))) {
+      textEl.textContent = 'Lời mời vào nhóm. Nếu đã cài app Lịch Nhóm, bấm Copy mã rồi mở app → Tham gia nhóm (hoặc đăng nhập ngay bên dưới):';
     } else {
       textEl.textContent = 'Bạn được mời vào nhóm. Đăng nhập hoặc đăng ký để tự động tham gia:';
     }
