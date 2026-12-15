@@ -3831,6 +3831,22 @@ body.modal-open .month-grid {
   min-height: 48px;
 }
 
+.form-group :is(input[type="date"], input[type="time"], input[type="month"]) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-inline-size: 0;
+  box-sizing: border-box;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.form-group :is(input[type="date"], input[type="time"], input[type="month"])::-webkit-date-and-time-value {
+  text-align: left;
+  min-height: 1.4em;
+}
+
 :root .form-group :is(input, select, textarea):focus,
 :root .team-search-input:focus,
 :root .stats-picker:focus {
@@ -3888,6 +3904,11 @@ body.modal-open .month-grid {
     align-items: flex-end;
     padding-top: 6px;
     padding-bottom: 6px;
+  }
+
+  .keyboard-open .modal-sheet {
+    max-height: calc(var(--input-viewport-height, 100dvh) - 12px);
+    padding-bottom: 20px;
   }
 
   .keyboard-open .login-view {
@@ -4116,6 +4137,7 @@ body.modal-open .month-grid {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 
 .appt-lotus-form .form-row {
@@ -4126,6 +4148,7 @@ body.modal-open .month-grid {
 
 .appt-lotus-form .form-group {
   gap: 4px;
+  min-width: 0;
 }
 
 .appt-lotus-form .form-group label {
@@ -4194,6 +4217,12 @@ body.modal-open .month-grid {
     gap: 8px;
   }
 
+  .appt-lotus-form .form-row.appt-row-date-price,
+  .appt-lotus-form .form-row.appt-row-pair:has(input[type="date"]) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
   .appt-lotus-form .form-group :is(input, select):not([type="color"]) {
     min-height: 42px;
     font-size: 16px;
@@ -4237,6 +4266,13 @@ body.modal-open .month-grid {
   #appointment-modal .appt-lotus-actions {
     background: var(--bg);
     bottom: 0;
+  }
+
+  .keyboard-open #appointment-modal .appt-lotus-actions,
+  .keyboard-open #detail-modal .modal-actions {
+    position: static;
+    bottom: auto;
+    padding-bottom: 12px;
   }
 }
 
