@@ -32,7 +32,7 @@ async function commitWritesWithToken(env, token, writes) {
   } catch {}
   return { ok: false, status: response.status, detail };
 }
-async function commitWrites(env, userToken, adminToken, writes) {
+async function commitWrites(env, userToken, adminToken, writes, debugContext = null) {
   if (!writes.length) return;
   const primary = await commitWritesWithToken(env, userToken, writes);
   if (primary.ok) return;
@@ -45,7 +45,13 @@ async function commitWrites(env, userToken, adminToken, writes) {
   console.error('firestore_commit_failed', {
     primaryStatus: primary.status,
     primaryDetail: primary.detail,
-    ...(fallback ? { fallbackStatus: fallback.status, fallbackDetail: fallback.detail } : {})
+    ...(fallback ? { fallbackStatus: fallback.status, fallbackDetail: fallback.detail } : {}),
+    writeSummary: writes.map((w) => {
+      if (w.delete) return 'delete:' + w.delete.split('/documents/')[1];
+      const docPath = w.update?.name?.split('/documents/')[1] || 'unknown';
+      return 'update:' + docPath + '[' + (w.updateMask?.fieldPaths || []).join(',') + ']';
+    }),
+    ...(debugContext ? { debugContext } : {})
   });
   throw Object.assign(new Error('Không thể cập nhật dữ liệu nhóm trên Firestore (HTTP ' + status + ').'), { status: 502 });
 }
@@ -163,27 +169,16 @@ function buildDetachWrites(env, memberUid, uFields, groupId) {
 
   const membershipsFields = { ...(uFields.memberships?.mapValue?.fields || {}) };
   const legacyGid = text(uFields, 'groupId');
-  if (legacyGid && !membershipsFields[legacyGid]) {
-    membershipsFields[legacyGid] = {
-      mapValue: {
-        fields: {
-          groupName: { stringValue: text(uFields, 'groupName', legacyGid) },
-          role: { stringValue: text(uFields, 'role', 'member') },
-          ...(uFields.groupJoinedAt ? { joinedAt: uFields.groupJoinedAt } : {})
-        }
-      }
-    };
-  }
   delete membershipsFields[groupId];
 
   const rawGroupIds = (uFields.groupIds?.arrayValue?.values || []).map(v => v.stringValue).filter(Boolean);
-  const nextGroupIds = [...new Set([...rawGroupIds, ...Object.keys(membershipsFields)])].filter(id => id && id !== groupId);
-  const fallbackId = nextGroupIds[0] || '';
+  const nextGroupIds = [...new Set(rawGroupIds)].filter(id => id && id !== groupId);
+  const fallbackId = nextGroupIds[0] || Object.keys(membershipsFields)[0] || '';
   const fallbackEntryFields = fallbackId ? (membershipsFields[fallbackId]?.mapValue?.fields || null) : null;
 
   const fields = {
-    groupIds: { arrayValue: { values: nextGroupIds.map(v => ({ stringValue: v })) } },
-    memberships: { mapValue: { fields: membershipsFields } },
+    groupIds: nextGroupIds.length ? { arrayValue: { values: nextGroupIds.map(v => ({ stringValue: v })) } } : { arrayValue: {} },
+    memberships: Object.keys(membershipsFields).length ? { mapValue: { fields: membershipsFields } } : { mapValue: {} },
     lastGroupId: { stringValue: groupId }
   };
   const fieldPaths = ['groupIds', 'memberships', 'lastGroupId'];
@@ -308,34 +303,42 @@ async function handleServerGroupAction(env, userToken, uid, path, body) {
 
   const others = [...uidSet].filter(id => id !== uid);
   const totalDetached = others.length + (uidSet.has(uid) ? 1 : 0);
+  const debugContext = {
+    isAlreadyInactive,
+    actorRole,
+    othersCount: others.length,
+    hasSelf: uidSet.has(uid),
+    userGroupId: text(user, 'groupId'),
+    userGroupIds: (user.groupIds?.arrayValue?.values || []).map(v => v.stringValue),
+    userMembershipKeys: Object.keys(user.memberships?.mapValue?.fields || {}),
+    userRole: text(user, 'role'),
+    userActive: user.active?.booleanValue,
+    userColor: text(user, 'color'),
+    groupActive: group.active?.booleanValue,
+    groupColor: text(group, 'color'),
+    groupIconLen: text(group, 'icon').length,
+    groupAvatarLen: text(group, 'avatarUrl').length
+  };
 
-  if (!isAlreadyInactive && others.length <= 148) {
+  // 1. Gỡ toàn bộ thành viên khác trước khi đặt active = false để leaderOf(groupId) còn hiệu lực
+  for (let i = 0; i < others.length; i += 150) {
+    const chunk = others.slice(i, i + 150);
     const writes = [];
-    for (const memberUid of others) {
+    for (const memberUid of chunk) {
       writes.push(...(await detachWritesFor(memberUid)));
     }
-    if (uidSet.has(uid)) {
-      writes.push(...(await detachWritesFor(uid)));
-    }
-    writes.push(groupDeactivateWrite);
-    await commitWrites(env, userToken, adminToken, writes);
-  } else {
-    for (let i = 0; i < others.length; i += 150) {
-      const chunk = others.slice(i, i + 150);
-      const writes = [];
-      for (const memberUid of chunk) {
-        writes.push(...(await detachWritesFor(memberUid)));
-      }
-      await commitWrites(env, userToken, adminToken, writes);
-    }
-    const finalWrites = [];
-    if (uidSet.has(uid)) {
-      finalWrites.push(...(await detachWritesFor(uid)));
-    }
-    if (!isAlreadyInactive) {
-      finalWrites.push(groupDeactivateWrite);
-    }
-    await commitWrites(env, userToken, adminToken, finalWrites);
+    await commitWrites(env, userToken, adminToken, writes, { ...debugContext, step: 'detach-others' });
+  }
+
+  // 2. Đặt nhóm active = false trong khi leader vẫn còn quyền leaderOf(groupId)
+  if (!isAlreadyInactive) {
+    await commitWrites(env, userToken, adminToken, [groupDeactivateWrite], { ...debugContext, step: 'deactivate-group' });
+  }
+
+  // 3. Sau khi nhóm đã inactive, leader tự gỡ mình (khớp validSelfMultiGroupChange vì !groupActive(gid))
+  if (uidSet.has(uid)) {
+    const selfWrites = await detachWritesFor(uid);
+    await commitWrites(env, userToken, adminToken, selfWrites, { ...debugContext, step: 'detach-leader' });
   }
 
   const pushWarning = await sendPushBestEffort(

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'makeup-calendar-44ce864d';
+const CACHE_NAME = 'makeup-calendar-6aae199a';
 const META_CACHE_NAME = 'makeup-calendar-meta';
 const ACTIVE_VERSION_URL = './__active_version__';
 let pinnedCacheName = null;

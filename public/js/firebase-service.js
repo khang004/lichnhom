@@ -1325,9 +1325,12 @@ export async function disbandGroup(groupId) {
     await batch.commit();
   }
 
-  // Đợt cuối cùng mới gỡ chính Trưởng nhóm kèm đặt active = false cho nhóm.
-  const finalBatch = writeBatch(db);
+  // Đặt active = false cho nhóm khi Trưởng nhóm vẫn còn quyền leaderOf(groupId),
+  // rồi mới tự gỡ Trưởng nhóm (khớp validSelfMultiGroupChange khi !groupActive(groupId)).
+  await updateDoc(doc(db, 'groups', groupId), { active: false });
+
   if (uidSet.has(leaderUid)) {
+    const finalBatch = writeBatch(db);
     const leaderRef = doc(db, 'users', leaderUid);
     const leaderSnap = await getDoc(leaderRef);
     if (leaderSnap.exists()) {
@@ -1335,9 +1338,8 @@ export async function disbandGroup(groupId) {
     } else {
       finalBatch.delete(doc(db, 'groups', groupId, 'members', leaderUid));
     }
+    await finalBatch.commit();
   }
-  finalBatch.update(doc(db, 'groups', groupId), { active: false });
-  await finalBatch.commit();
 }
 
 export function subscribeMyGroupsMeta(groupIds, callback) {

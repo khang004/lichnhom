@@ -507,7 +507,7 @@ async function callGroupActionViaWorker(actionPath, payload = {}) {
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
       body: JSON.stringify(payload)
     });
-    if (response.status === 404 || response.status === 503) {
+    if (response.status === 404 || response.status === 502 || response.status === 503) {
       return { fallback: true };
     }
     let result = null;

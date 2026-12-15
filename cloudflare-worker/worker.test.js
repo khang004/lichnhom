@@ -363,14 +363,15 @@ test('POST /disband-group marks group inactive, detaches members with leader las
 
   const res = await worker.fetch(request('/disband-group', { groupId: 'G1' }), cronEnv);
   assert.equal(res.status, 200);
-  assert.equal(pushes.commits.length, 1);
-  assert.deepEqual(pushes.commitAuths, ['Bearer firebase-token']);
-  const writes = pushes.commits[0].writes;
-  const lastWrite = writes[writes.length - 1];
-  assert.equal(lastWrite.update.name, 'projects/test/databases/(default)/documents/groups/G1');
-  assert.equal(lastWrite.update.fields.active.booleanValue, false);
-  const detachDeletes = writes.filter(w => w.delete).map(w => w.delete.split('/').pop());
-  assert.equal(detachDeletes[detachDeletes.length - 1], 'u1');
+  assert.equal(pushes.commits.length, 3);
+  assert.deepEqual(pushes.commitAuths, ['Bearer firebase-token', 'Bearer firebase-token', 'Bearer firebase-token']);
+  // 1. Non-leader members detached first
+  assert.equal(pushes.commits[0].writes.some(w => w.delete?.endsWith('/members/u1')), false);
+  // 2. Group deactivated next while leader is still leaderOf(G1)
+  assert.equal(pushes.commits[1].writes[0].update.name, 'projects/test/databases/(default)/documents/groups/G1');
+  assert.equal(pushes.commits[1].writes[0].update.fields.active.booleanValue, false);
+  // 3. Leader detached last (self-detach allowed because !groupActive(G1))
+  assert.ok(pushes.commits[2].writes.some(w => w.delete?.endsWith('/groups/G1/members/u1')));
   assert.equal(pushes.length, 1);
   assert.match(pushes[0].contents.vi, /Khang đã giải tán nhóm Makeup/);
 
@@ -437,7 +438,7 @@ test('POST /disband-group succeeds with caller firebase-token when FIREBASE_SERV
 
   const res = await worker.fetch(request('/disband-group', { groupId: 'G1' }), readOnlyCronEnv);
   assert.equal(res.status, 200);
-  assert.deepEqual(pushes.commitAuths, ['Bearer firebase-token']);
+  assert.deepEqual(pushes.commitAuths, ['Bearer firebase-token', 'Bearer firebase-token', 'Bearer firebase-token']);
   const arrayContainsQuery = pushes.queryAuths.find(q => q.collection === 'users' && q.op === 'ARRAY_CONTAINS');
   assert.equal(arrayContainsQuery?.auth, 'Bearer admin-token');
 });
@@ -457,9 +458,10 @@ test('POST /leave-group and POST /disband-group succeed without FIREBASE_SERVICE
   const disbandPushes = setup(t, { user: leaderUser, legacyUsers: [] });
   const disbandRes = await worker.fetch(request('/disband-group', { groupId: 'G1' }), env);
   assert.equal(disbandRes.status, 200);
-  assert.deepEqual(disbandPushes.commitAuths, ['Bearer firebase-token']);
-  assert.equal(disbandPushes.commits.length, 1);
+  assert.deepEqual(disbandPushes.commitAuths, ['Bearer firebase-token', 'Bearer firebase-token']);
+  assert.equal(disbandPushes.commits.length, 2);
   assert.ok(disbandPushes.commits[0].writes.some(w => w.update?.name?.endsWith('/groups/G1') && w.update.fields.active.booleanValue === false));
+  assert.ok(disbandPushes.commits[1].writes.some(w => w.delete?.endsWith('/groups/G1/members/u1')));
 });
 
 test('large group disband (> 148 others) commits member chunks before final leader detach and group deactivation', async t => {
@@ -473,16 +475,15 @@ test('large group disband (> 148 others) commits member chunks before final lead
   const pushes = setup(t, { user: leaderUser, legacyUsers: manyLegacy });
   const res = await worker.fetch(request('/disband-group', { groupId: 'G1' }), env);
   assert.equal(res.status, 200);
-  assert.equal(pushes.commits.length, 3);
+  assert.equal(pushes.commits.length, 4);
   // First two commits are chunks of 150 and 5 non-leader members, without group deactivation
   assert.equal(pushes.commits[0].writes.filter(w => w.delete).length, 150);
   assert.equal(pushes.commits[1].writes.filter(w => w.delete).length, 5);
   assert.equal(pushes.commits[0].writes.some(w => w.update?.name?.endsWith('/groups/G1')), false);
   assert.equal(pushes.commits[1].writes.some(w => w.update?.name?.endsWith('/groups/G1')), false);
-  // Final commit detaches leader u1 and sets groups/G1 active: false
-  const finalWrites = pushes.commits[2].writes;
-  assert.ok(finalWrites.some(w => w.delete?.endsWith('/groups/G1/members/u1')));
-  assert.ok(finalWrites.some(w => w.update?.name?.endsWith('/groups/G1') && w.update.fields.active.booleanValue === false));
+  // Commit 3 sets groups/G1 active: false; commit 4 detaches leader u1
+  assert.ok(pushes.commits[2].writes.some(w => w.update?.name?.endsWith('/groups/G1') && w.update.fields.active.booleanValue === false));
+  assert.ok(pushes.commits[3].writes.some(w => w.delete?.endsWith('/groups/G1/members/u1')));
 });
 
 test('resume on already-inactive group falls back to admin-token when firebase-token receives 403 for remaining others', async t => {
