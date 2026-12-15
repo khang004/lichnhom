@@ -23,16 +23,37 @@ function request(path, body = { appointmentId: 'a1' }, origin = 'https://app.exa
 }
 function setup(t, options = {}) {
   const pushes = [];
+  const commits = [];
+  pushes.commits = commits;
   t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
     const body = init.body ? JSON.parse(init.body) : {};
     if (String(url).includes('accounts:lookup')) return Response.json({ users: [{ localId: 'u1' }] });
     if (String(url).endsWith('/users/u1')) return Response.json({ fields: options.user || user });
     if (String(url).endsWith('/users/u2')) return Response.json({ fields: options.member || { ...user, name: str('Lan') } });
-    if (String(url).endsWith('/groups/G1')) return Response.json({ fields: { name: str('Makeup'), active: bool(!options.disbanded) } });
+    if (String(url).endsWith('/groups/G1')) return Response.json({ fields: { name: str('Makeup'), active: bool(!options.disbanded), createdBy: str(options.createdBy || 'u1') } });
+    if (String(url).endsWith('/groups/G2')) return Response.json({ fields: { name: str('Nhom Tiec'), active: bool(true), createdBy: str('u1') } });
+    if (String(url).includes('/members?pageSize=')) {
+      const gid = decodeURIComponent(String(url).split('/groups/')[1].split('/members')[0]);
+      if (options.subcollectionMembers?.[gid]) {
+        return Response.json({ documents: options.subcollectionMembers[gid] });
+      }
+      return Response.json({ documents: [] });
+    }
     if (String(url).endsWith('/appointments/a1')) return Response.json({ fields: options.appointment || appointment });
+    if (String(url).endsWith('/appointments/a2')) return Response.json({ fields: options.appointment2 || { ...appointment, groupId: str('G2') } });
+    if (String(url).endsWith(':commit')) {
+      commits.push(body);
+      if (options.commitFailure) {
+        return Response.json({ error: { message: 'Commit failed' } }, { status: 500 });
+      }
+      return Response.json({ writeResults: (body.writes || []).map(() => ({})) });
+    }
     if (String(url).endsWith(':runQuery')) {
       const collection = body.structuredQuery.from[0].collectionId;
       if (collection === 'users') {
+        if (body.structuredQuery.where?.fieldFilter?.op === 'ARRAY_CONTAINS') {
+          return Response.json(options.multiUsers || []);
+        }
         const group = body.structuredQuery.where.fieldFilter.value.stringValue;
         return Response.json([doc('users/' + group + '-member', { active: bool(true) }), doc('users/disabled', { active: bool(false) })]);
       }
@@ -83,6 +104,19 @@ test('joining uses the protected membership timestamp; profile changes cannot cr
   assert.equal((await worker.fetch(request('/notify-joined', {}), env)).status, 200);
   assert.equal(pushes[0].idempotency_key, pushes[1].idempotency_key);
   assert.match(pushes[0].contents.vi, /Khang vừa tham gia nhóm Makeup/);
+});
+test('self-join sends "Bạn đã tham gia nhóm" to self and member name to others', async t => {
+  const pushes = setup(t, {
+    subcollectionMembers: {
+      G1: [{ name: 'projects/test/databases/(default)/documents/groups/G1/members/u1', fields: { active: bool(true) } }]
+    }
+  });
+  assert.equal((await worker.fetch(request('/notify-joined', {}), env)).status, 200);
+  assert.equal(pushes.length, 2);
+  assert.deepEqual(pushes[0].include_aliases.external_id, ['G1-member']);
+  assert.match(pushes[0].contents.vi, /Khang vừa tham gia nhóm Makeup/);
+  assert.deepEqual(pushes[1].include_aliases.external_id, ['u1']);
+  assert.match(pushes[1].contents.vi, /Bạn đã tham gia nhóm Makeup/);
 });
 test('ordinary members cannot announce another member joining', async t => {
   const pushes = setup(t);
@@ -203,4 +237,145 @@ test('cron signs a valid service-account JWT and uses the access token for Fires
   assert.equal(oauthCalls, 1);
   assert.equal(pushes.length, 2);
   assert.equal(pushes[0].idempotency_key, pushes[1].idempotency_key);
+});
+test('multi-group user sends and receives push notifications for secondary memberships with group prefix & URL', async t => {
+  const multiUser = {
+    name: str('Khang'), active: bool(true), groupId: str('G1'), role: str('leader'), groupJoinedAt: stamp('2000-01-01T00:00:00Z'),
+    groupIds: { arrayValue: { values: [str('G1'), str('G2')] } },
+    memberships: {
+      mapValue: {
+        fields: {
+          G1: { mapValue: { fields: { role: str('leader'), joinedAt: stamp('2000-01-01T00:00:00Z') } } },
+          G2: { mapValue: { fields: { role: str('member'), joinedAt: fresh() } } }
+        }
+      }
+    }
+  };
+  const pushes = setup(t, {
+    user: multiUser,
+    subcollectionMembers: {
+      G2: [
+        { name: 'projects/test/databases/(default)/documents/groups/G2/members/u1', fields: { active: bool(true) } },
+        { name: 'projects/test/databases/(default)/documents/groups/G2/members/u3', fields: { active: bool(true) } },
+        { name: 'projects/test/databases/(default)/documents/groups/G2/members/lockedInG2', fields: { active: bool(false) } }
+      ]
+    }
+  });
+  const res = await worker.fetch(request('/notify-new', { appointmentId: 'a2' }), env);
+  assert.equal(res.status, 200);
+  assert.deepEqual(pushes[0].include_aliases.external_id, ['G2-member', 'u1', 'u3']);
+  assert.match(pushes[0].headings.vi, /^\[Nhom Tiec\]/);
+  assert.equal(pushes[0].url, 'https://app.example/?group=G2');
+  // Member role in G2 cannot add/announce another member in G2 even though leader in G1
+  const resJoinedOther = await worker.fetch(request('/notify-joined', { memberId: 'u2', groupId: 'G2' }), env);
+  assert.equal(resJoinedOther.status, 403);
+});
+
+test('POST /leave-group commits Firestore detach before pushing and sends no push on commit failure', async t => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const account = {
+    project_id: 'test',
+    client_email: 'admin@test.iam.gserviceaccount.com',
+    private_key: privateKey.export({ type: 'pkcs8', format: 'pem' })
+  };
+  const cronEnv = { ...env, FIREBASE_SERVICE_ACCOUNT: JSON.stringify(account) };
+
+  const failPushes = setup(t, { commitFailure: true });
+  const firestoreFetchFail = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (String(url) === 'https://oauth2.googleapis.com/token') {
+      return Response.json({ access_token: 'admin-token', expires_in: 3600 });
+    }
+    return firestoreFetchFail(url, init);
+  });
+  const failRes = await worker.fetch(request('/leave-group', { groupId: 'G1' }), cronEnv);
+  assert.equal(failRes.status, 502);
+  assert.equal(failPushes.length, 0);
+
+  const okPushes = setup(t, { noDevice: true });
+  const firestoreFetchOk = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (String(url) === 'https://oauth2.googleapis.com/token') {
+      return Response.json({ access_token: 'admin-token', expires_in: 3600 });
+    }
+    return firestoreFetchOk(url, init);
+  });
+  const okRes = await worker.fetch(request('/leave-group', { groupId: 'G1' }), cronEnv);
+  const okBody = await okRes.json();
+  assert.equal(okRes.status, 200);
+  assert.equal(okBody.ok, true);
+  assert.equal(okPushes.commits.length, 1);
+  assert.ok(okPushes.commits[0].writes.some(w => w.delete?.endsWith('/groups/G1/members/u1')));
+  assert.equal(okPushes.length, 1);
+  assert.match(okPushes[0].contents.vi, /Khang vừa rời khỏi nhóm Makeup/);
+});
+
+test('POST /disband-group marks group inactive, detaches members with leader last, supports resume, and disables legacy notify routes', async t => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const account = {
+    project_id: 'test',
+    client_email: 'admin@test.iam.gserviceaccount.com',
+    private_key: privateKey.export({ type: 'pkcs8', format: 'pem' })
+  };
+  const cronEnv = { ...env, FIREBASE_SERVICE_ACCOUNT: JSON.stringify(account) };
+  const leaderUser = {
+    ...user,
+    role: str('leader'),
+    groupIds: { arrayValue: { values: [str('G1')] } },
+    memberships: { mapValue: { fields: { G1: { mapValue: { fields: { groupName: str('Makeup'), role: str('leader') } } } } } }
+  };
+
+  // Fresh disband
+  const pushes = setup(t, {
+    user: leaderUser,
+    subcollectionMembers: {
+      G1: [
+        { name: 'projects/test/databases/(default)/documents/groups/G1/members/u1', fields: { active: bool(true) } },
+        { name: 'projects/test/databases/(default)/documents/groups/G1/members/m2', fields: { active: bool(true) } }
+      ]
+    },
+    multiUsers: [doc('users/u1', leaderUser)]
+  });
+  const firestoreFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (String(url) === 'https://oauth2.googleapis.com/token') {
+      return Response.json({ access_token: 'admin-token', expires_in: 3600 });
+    }
+    if (String(url).endsWith('/users/G1-member') || String(url).endsWith('/users/disabled') || String(url).endsWith('/users/m2')) {
+      return Response.json({ fields: { ...user } });
+    }
+    return firestoreFetch(url, init);
+  });
+
+  const res = await worker.fetch(request('/disband-group', { groupId: 'G1' }), cronEnv);
+  assert.equal(res.status, 200);
+  assert.equal(pushes.commits.length, 2);
+  assert.equal(pushes.commits[0].writes[0].update.fields.active.booleanValue, false);
+  const detachDeletes = pushes.commits[1].writes.filter(w => w.delete).map(w => w.delete.split('/').pop());
+  assert.equal(detachDeletes[detachDeletes.length - 1], 'u1');
+  assert.equal(pushes.length, 1);
+  assert.match(pushes[0].contents.vi, /Khang đã giải tán nhóm Makeup/);
+
+  // Resume interrupted disband (already inactive, createdBy === u1)
+  const resumePushes = setup(t, { disbanded: true, createdBy: 'u1', user: leaderUser });
+  const firestoreFetchResume = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (String(url) === 'https://oauth2.googleapis.com/token') {
+      return Response.json({ access_token: 'admin-token', expires_in: 3600 });
+    }
+    if (String(url).endsWith('/users/G1-member') || String(url).endsWith('/users/disabled')) {
+      return Response.json({ fields: { ...user } });
+    }
+    return firestoreFetchResume(url, init);
+  });
+  const resumeRes = await worker.fetch(request('/disband-group', { groupId: 'G1' }), cronEnv);
+  assert.equal(resumeRes.status, 200);
+  assert.equal(resumePushes.commits.length, 1);
+
+  // Legacy routes refuse sending pre-commit push
+  setup(t);
+  const legacyLeft = await worker.fetch(request('/notify-left', { groupId: 'G1' }), env);
+  assert.equal(legacyLeft.status, 410);
+  const legacyDisband = await worker.fetch(request('/notify-disbanded', { groupId: 'G1' }), env);
+  assert.equal(legacyDisband.status, 410);
 });

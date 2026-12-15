@@ -2,13 +2,33 @@
 function reply(body, status, headers) {
   return new Response(JSON.stringify(body), { status, headers: { ...headers, 'Content-Type': 'application/json' } });
 }
+function firestoreRootPath(env) {
+  return 'projects/' + env.FIREBASE_PROJECT_ID + '/databases/(default)/documents';
+}
 function firestoreUrl(env) {
-  return 'https://firestore.googleapis.com/v1/projects/' + env.FIREBASE_PROJECT_ID + '/databases/(default)/documents';
+  return 'https://firestore.googleapis.com/v1/' + firestoreRootPath(env);
 }
 async function documentData(env, token, path) {
   const response = await fetch(firestoreUrl(env) + '/' + path, { headers: { Authorization: 'Bearer ' + token } });
   if (!response.ok) throw Object.assign(new Error('Không có quyền đọc dữ liệu.'), { status: response.status === 404 ? 404 : 403 });
   return (await response.json()).fields || {};
+}
+async function optionalDocumentData(env, token, path) {
+  const response = await fetch(firestoreUrl(env) + '/' + path, { headers: { Authorization: 'Bearer ' + token } });
+  if (response.status === 404) return null;
+  if (!response.ok) throw Object.assign(new Error('Không đọc được hồ sơ thành viên (HTTP ' + response.status + ').'), { status: 502 });
+  return (await response.json()).fields || {};
+}
+async function commitWrites(env, adminToken, writes) {
+  if (!writes.length) return;
+  const response = await fetch(firestoreUrl(env) + ':commit', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + adminToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ writes })
+  });
+  if (!response.ok) {
+    throw Object.assign(new Error('Không thể cập nhật dữ liệu nhóm trên Firestore (HTTP ' + response.status + ').'), { status: 502 });
+  }
 }
 async function queryDocuments(env, token, collectionId, where) {
   const response = await fetch(firestoreUrl(env) + ':runQuery', {
@@ -23,9 +43,52 @@ async function queryDocuments(env, token, collectionId, where) {
 function equal(fieldPath, value) {
   return { fieldFilter: { field: { fieldPath }, op: 'EQUAL', value: { stringValue: value } } };
 }
+function arrayContains(fieldPath, value) {
+  return { fieldFilter: { field: { fieldPath }, op: 'ARRAY_CONTAINS', value: { stringValue: value } } };
+}
+async function listGroupMemberDocs(env, token, groupId) {
+  const url = firestoreUrl(env) + '/groups/' + encodeURIComponent(groupId) + '/members?pageSize=1000';
+  const response = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
+  if (response.status === 404) return [];
+  if (!response.ok) throw Object.assign(new Error('Không đọc được thành viên nhóm (HTTP ' + response.status + ').'), { status: 502 });
+  const data = await response.json();
+  return (data.documents || []).map(docItem => ({
+    id: docItem.name.split('/').pop(),
+    fields: docItem.fields || {}
+  }));
+}
+function userInGroup(fields, groupId) {
+  if (text(fields, 'groupId') === groupId) return true;
+  if (fields.memberships?.mapValue?.fields?.[groupId]) return true;
+  return (fields.groupIds?.arrayValue?.values || []).some(v => v.stringValue === groupId);
+}
+function userGroupEntry(fields, groupId) {
+  return fields.memberships?.mapValue?.fields?.[groupId]?.mapValue?.fields || null;
+}
+function userRoleInGroup(fields, groupId) {
+  const entry = userGroupEntry(fields, groupId);
+  if (entry) return text(entry, 'role', 'member');
+  return text(fields, 'groupId') === groupId ? text(fields, 'role', 'member') : 'member';
+}
+function userJoinedAtInGroup(fields, groupId) {
+  const entry = userGroupEntry(fields, groupId);
+  if (entry?.joinedAt?.timestampValue) return entry.joinedAt.timestampValue;
+  return text(fields, 'groupId') === groupId ? (fields.groupJoinedAt?.timestampValue || '') : '';
+}
 async function groupRecipients(env, token, groupId) {
-  const members = await queryDocuments(env, token, 'users', equal('groupId', groupId));
-  return members.filter(member => member.fields.active?.booleanValue !== false).map(member => member.id).sort();
+  const activeUids = new Set();
+  const blockedUids = new Set();
+  const memberDocs = await listGroupMemberDocs(env, token, groupId);
+  for (const m of memberDocs) {
+    if (m.fields.active?.booleanValue === false) blockedUids.add(m.id);
+    else activeUids.add(m.id);
+  }
+  const legacyMembers = await queryDocuments(env, token, 'users', equal('groupId', groupId));
+  for (const member of legacyMembers) {
+    if (member.fields.active?.booleanValue === false) blockedUids.add(member.id);
+    else if (!blockedUids.has(member.id)) activeUids.add(member.id);
+  }
+  return [...activeUids].filter(id => !blockedUids.has(id)).sort();
 }
 async function idempotencyKey(value) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
@@ -34,7 +97,18 @@ async function idempotencyKey(value) {
   const hex = Array.from(digest.slice(0, 16), b => b.toString(16).padStart(2, '0')).join('');
   return [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join('-');
 }
-async function sendPush(env, recipients, eventKey, title, message) {
+function buildNotificationUrl(appUrl, groupId) {
+  if (!appUrl) return undefined;
+  if (!groupId) return appUrl;
+  try {
+    const u = new URL(appUrl);
+    u.searchParams.set('group', groupId);
+    return u.href;
+  } catch {
+    return appUrl;
+  }
+}
+async function sendPush(env, recipients, eventKey, title, message, groupId = '') {
   if (!recipients.length) return;
   if (recipients.length > 20000) throw new Error('Nhóm vượt giới hạn gửi thông báo.');
   const push = await fetch('https://api.onesignal.com/notifications', {
@@ -43,7 +117,7 @@ async function sendPush(env, recipients, eventKey, title, message) {
       idempotency_key: await idempotencyKey(env.FIREBASE_PROJECT_ID + ':' + eventKey),
       include_aliases: { external_id: recipients },
       headings: { en: title, vi: title }, contents: { en: message.slice(0, 500), vi: message.slice(0, 500) },
-      url: env.APP_URL || undefined })
+      url: buildNotificationUrl(env.APP_URL, groupId) })
   });
   if (!push.ok) throw Object.assign(new Error(push.status === 401 || push.status === 403
     ? 'OneSignal từ chối API key. Cần kiểm tra REST API key thuộc đúng ứng dụng.'
@@ -53,6 +127,167 @@ async function sendPush(env, recipients, eventKey, title, message) {
 
   if (result.errors) console.warn('push_partial_recipients', { eventKey });
 }
+async function sendPushBestEffort(env, recipients, eventKey, title, message, groupId = '') {
+  if (!recipients.length) return '';
+  try {
+    await sendPush(env, recipients, eventKey, title, message, groupId);
+    return '';
+  } catch (err) {
+    console.warn('push_after_commit_failed', { eventKey, message: err?.message });
+    return err?.message || 'Không gửi được thông báo đẩy.';
+  }
+}
+function buildDetachWrites(env, memberUid, uFields, groupId) {
+  const root = firestoreRootPath(env);
+  const deleteMemberWrite = { delete: `${root}/groups/${groupId}/members/${memberUid}` };
+  if (!uFields) return [deleteMemberWrite];
+
+  const membershipsFields = { ...(uFields.memberships?.mapValue?.fields || {}) };
+  const legacyGid = text(uFields, 'groupId');
+  if (legacyGid && !membershipsFields[legacyGid]) {
+    membershipsFields[legacyGid] = {
+      mapValue: {
+        fields: {
+          groupName: { stringValue: text(uFields, 'groupName', legacyGid) },
+          role: { stringValue: text(uFields, 'role', 'member') },
+          ...(uFields.groupJoinedAt ? { joinedAt: uFields.groupJoinedAt } : {})
+        }
+      }
+    };
+  }
+  delete membershipsFields[groupId];
+
+  const rawGroupIds = (uFields.groupIds?.arrayValue?.values || []).map(v => v.stringValue).filter(Boolean);
+  const nextGroupIds = [...new Set([...rawGroupIds, ...Object.keys(membershipsFields)])].filter(id => id && id !== groupId);
+  const fallbackId = nextGroupIds[0] || '';
+  const fallbackEntryFields = fallbackId ? (membershipsFields[fallbackId]?.mapValue?.fields || null) : null;
+
+  const fields = {
+    groupIds: { arrayValue: { values: nextGroupIds.map(v => ({ stringValue: v })) } },
+    memberships: { mapValue: { fields: membershipsFields } },
+    lastGroupId: { stringValue: groupId }
+  };
+  const fieldPaths = ['groupIds', 'memberships', 'lastGroupId'];
+
+  if (legacyGid === groupId || !legacyGid) {
+    fields.groupId = { stringValue: fallbackId };
+    fields.groupName = { stringValue: fallbackEntryFields?.groupName?.stringValue || '' };
+    fields.role = { stringValue: fallbackEntryFields?.role?.stringValue || 'member' };
+    fields.groupJoinedAt = fallbackEntryFields?.joinedAt || { nullValue: null };
+    fieldPaths.push('groupId', 'groupName', 'role', 'groupJoinedAt');
+  }
+
+  const userUpdateWrite = {
+    update: { name: `${root}/users/${memberUid}`, fields },
+    updateMask: { fieldPaths },
+    updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }]
+  };
+  return [userUpdateWrite, deleteMemberWrite];
+}
+async function handleServerGroupAction(env, uid, path, body) {
+  if (typeof body.groupId !== 'string' || !/^[A-Za-z0-9_-]{2,24}$/.test(body.groupId)) {
+    return { error: 'Mã nhóm không hợp lệ.', status: 400 };
+  }
+  const groupId = body.groupId;
+  if (!env.FIREBASE_SERVICE_ACCOUNT) {
+    return { error: 'Worker chưa cấu hình FIREBASE_SERVICE_ACCOUNT cho tác vụ nhóm.', status: 503 };
+  }
+  const adminToken = await scheduledToken(env);
+  const [user, group] = await Promise.all([
+    documentData(env, adminToken, 'users/' + encodeURIComponent(uid)),
+    documentData(env, adminToken, 'groups/' + encodeURIComponent(groupId))
+  ]);
+  const actor = text(user, 'name', 'Thành viên').slice(0, 100);
+  const actorRole = userRoleInGroup(user, groupId);
+  const groupName = text(group, 'name', groupId).slice(0, 80);
+
+  if (path === '/leave-group') {
+    if (user.active?.booleanValue === false || !userInGroup(user, groupId)) {
+      return { error: 'Bạn không thuộc nhóm này.', status: 403 };
+    }
+    if (group.active?.booleanValue === false) {
+      return { error: 'Nhóm đã giải tán.', status: 403 };
+    }
+    if (actorRole === 'leader') {
+      return { error: 'Trưởng nhóm không thể rời nhóm.', status: 403 };
+    }
+    const recipients = (await groupRecipients(env, adminToken, groupId)).filter(id => id !== uid);
+    const leftKey = 'left:' + groupId + ':' + uid + ':' + (userJoinedAtInGroup(user, groupId) || Math.floor(Date.now() / 60000));
+    await commitWrites(env, adminToken, buildDetachWrites(env, uid, user, groupId));
+    const pushWarning = await sendPushBestEffort(
+      env,
+      recipients,
+      leftKey,
+      `[${groupName}] Thành viên rời nhóm`,
+      actor + ' vừa rời khỏi nhóm ' + groupName + '.',
+      groupId
+    );
+    return { ok: true, ...(pushWarning ? { pushWarning } : {}) };
+  }
+
+  // POST /disband-group (hỗ trợ chạy tiếp nếu lần trước bị lỗi giữa chừng)
+  const isAlreadyInactive = group.active?.booleanValue === false;
+  const canStartDisband = !isAlreadyInactive && user.active?.booleanValue !== false && userInGroup(user, groupId) && actorRole === 'leader';
+  const canResumeDisband = isAlreadyInactive && user.active?.booleanValue !== false && text(group, 'createdBy') === uid;
+  if (!canStartDisband && !canResumeDisband) {
+    return { error: 'Chỉ trưởng nhóm mới có thể giải tán nhóm.', status: 403 };
+  }
+
+  const recipients = (await groupRecipients(env, adminToken, groupId)).filter(id => id !== uid);
+  const root = firestoreRootPath(env);
+  if (!isAlreadyInactive) {
+    await commitWrites(env, adminToken, [
+      {
+        update: { name: `${root}/groups/${groupId}`, fields: { active: { booleanValue: false } } },
+        updateMask: { fieldPaths: ['active'] }
+      }
+    ]);
+  }
+
+  const [memberDocs, legacyUsers, multiUsers] = await Promise.all([
+    listGroupMemberDocs(env, adminToken, groupId),
+    queryDocuments(env, adminToken, 'users', equal('groupId', groupId)),
+    queryDocuments(env, adminToken, 'users', arrayContains('groupIds', groupId))
+  ]);
+
+  const prefetchedUsers = new Map();
+  const uidSet = new Set();
+  for (const d of memberDocs) uidSet.add(d.id);
+  for (const d of legacyUsers) {
+    uidSet.add(d.id);
+    prefetchedUsers.set(d.id, d.fields || {});
+  }
+  for (const d of multiUsers) {
+    uidSet.add(d.id);
+    prefetchedUsers.set(d.id, d.fields || {});
+  }
+
+  const others = [...uidSet].filter(id => id !== uid);
+  const orderedUids = uidSet.has(uid) ? [...others, uid] : others;
+
+  for (let i = 0; i < orderedUids.length; i += 150) {
+    const chunk = orderedUids.slice(i, i + 150);
+    const writes = [];
+    for (const memberUid of chunk) {
+      let uFields = prefetchedUsers.has(memberUid) ? prefetchedUsers.get(memberUid) : undefined;
+      if (uFields === undefined) {
+        uFields = await optionalDocumentData(env, adminToken, 'users/' + encodeURIComponent(memberUid));
+      }
+      writes.push(...buildDetachWrites(env, memberUid, uFields, groupId));
+    }
+    await commitWrites(env, adminToken, writes);
+  }
+
+  const pushWarning = await sendPushBestEffort(
+    env,
+    recipients,
+    'disbanded:' + groupId,
+    `[${groupName}] Nhóm đã giải tán`,
+    actor + ' đã giải tán nhóm ' + groupName + '.',
+    groupId
+  );
+  return { ok: true, detachedCount: orderedUids.length, ...(pushWarning ? { pushWarning } : {}) };
+}
 function text(fields, key, fallback = '') { return fields[key]?.stringValue || fallback; }
 function displayDate(date) { return date.split('-').reverse().join('/'); }
 function recent(timestamp) {
@@ -61,41 +296,46 @@ function recent(timestamp) {
 }
 async function notifyEvent(env, token, uid, path, body) {
   const user = await documentData(env, token, 'users/' + encodeURIComponent(uid));
-  const groupId = text(user, 'groupId');
-  if (user.active?.booleanValue === false || !groupId) return { error: 'Không có quyền gửi thông báo.', status: 403 };
+  const isApptEvent = path === '/notify-new' || path === '/notify-cancelled';
+  let appt = null;
+  if (isApptEvent) {
+    if (typeof body.appointmentId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(body.appointmentId)) return { error: 'Mã lịch không hợp lệ.', status: 400 };
+    appt = await documentData(env, token, 'appointments/' + body.appointmentId);
+  }
+  if (!isApptEvent && body.groupId !== undefined && (typeof body.groupId !== 'string' || !/^[A-Za-z0-9_-]{2,24}$/.test(body.groupId))) {
+    return { error: 'Mã nhóm không hợp lệ.', status: 400 };
+  }
+  const reqGroupId = typeof body.groupId === 'string' ? body.groupId : '';
+  const groupId = isApptEvent ? text(appt, 'groupId') : (reqGroupId || text(user, 'groupId'));
+  if (user.active?.booleanValue === false || !groupId || !userInGroup(user, groupId)) return { error: 'Không có quyền gửi thông báo.', status: 403 };
   const group = await documentData(env, token, 'groups/' + encodeURIComponent(groupId));
   if (group.active?.booleanValue === false) return { error: 'Nhóm đã giải tán.', status: 403 };
   let key, title, message;
   const actor = text(user, 'name', 'Thành viên').slice(0, 100);
+  const actorRole = userRoleInGroup(user, groupId);
+  const groupName = text(group, 'name', groupId).slice(0, 80);
   if (path === '/notify-joined') {
     const targetUid = body.memberId || uid;
     if (typeof targetUid !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) return { error: 'Mã thành viên không hợp lệ.', status: 400 };
-    if (targetUid !== uid && text(user, 'role') !== 'leader') return { error: 'Không có quyền gửi thông báo.', status: 403 };
+    if (targetUid !== uid && actorRole !== 'leader') return { error: 'Không có quyền gửi thông báo.', status: 403 };
     const member = targetUid === uid ? user : await documentData(env, token, 'users/' + targetUid);
-    const joinedAt = member.groupJoinedAt?.timestampValue;
-    if (member.active?.booleanValue === false || text(member, 'groupId') !== groupId || !recent(joinedAt)) return { error: 'Không có lượt tham gia nhóm mới hợp lệ.', status: 403 };
+    const joinedAt = userJoinedAtInGroup(member, groupId);
+    if (member.active?.booleanValue === false || !userInGroup(member, groupId) || !recent(joinedAt)) return { error: 'Không có lượt tham gia nhóm mới hợp lệ.', status: 403 };
     key = 'joined:' + groupId + ':' + targetUid + ':' + joinedAt;
-    title = 'Thành viên mới';
-    message = text(member, 'name', 'Thành viên').slice(0, 100) + ' vừa tham gia nhóm ' + text(group, 'name', groupId) + '.';
-  } else if (path === '/notify-left') {
-    if (text(user, 'role') === 'leader') return { error: 'Trưởng nhóm không thể rời nhóm.', status: 403 };
-    const recipients = (await groupRecipients(env, token, groupId)).filter(id => id !== uid);
-    const leftKey = 'left:' + groupId + ':' + uid + ':' + (user.groupJoinedAt?.timestampValue || Math.floor(Date.now() / 60000));
-    title = 'Thành viên rời nhóm';
-    message = actor + ' vừa rời khỏi nhóm ' + text(group, 'name', groupId) + '.';
-    await sendPush(env, recipients, leftKey, title, message);
-    return { ok: true };
-  } else if (path === '/notify-disbanded') {
-    if (text(user, 'role') !== 'leader') return { error: 'Chỉ trưởng nhóm mới có thể giải tán nhóm.', status: 403 };
-    const recipients = (await groupRecipients(env, token, groupId)).filter(id => id !== uid);
-    const disbandKey = 'disbanded:' + groupId + ':' + Math.floor(Date.now() / 60000);
-    title = 'Nhóm đã giải tán';
-    message = actor + ' đã giải tán nhóm ' + text(group, 'name', groupId) + '.';
-    await sendPush(env, recipients, disbandKey, title, message);
-    return { ok: true };
+    title = `[${groupName}] Thành viên mới`;
+    message = text(member, 'name', 'Thành viên').slice(0, 100) + ' vừa tham gia nhóm ' + groupName + '.';
+    if (targetUid === uid) {
+      const allRecipients = await groupRecipients(env, token, groupId);
+      const others = allRecipients.filter(id => id !== uid);
+      if (others.length) await sendPush(env, others, key, title, message, groupId);
+      if (allRecipients.includes(uid)) {
+        await sendPush(env, [uid], key + ':self', `[${groupName}] Đã tham gia nhóm`, `Bạn đã tham gia nhóm ${groupName}.`, groupId);
+      }
+      return { ok: true };
+    }
+  } else if (path === '/notify-left' || path === '/notify-disbanded') {
+    return { error: 'Vui lòng cập nhật ứng dụng; thao tác rời/giải tán nhóm được xử lý và gửi thông báo sau khi máy chủ xác nhận.', status: 410 };
   } else {
-    if (typeof body.appointmentId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(body.appointmentId)) return { error: 'Mã lịch không hợp lệ.', status: 400 };
-    const appt = await documentData(env, token, 'appointments/' + body.appointmentId);
     const cancelled = path === '/notify-cancelled';
     const actorField = cancelled ? 'cancelledBy' : 'createdBy';
     const timestamp = appt[cancelled ? 'cancelledAt' : 'createdAt']?.timestampValue;
@@ -103,11 +343,11 @@ async function notifyEvent(env, token, uid, path, body) {
       || text(appt, 'status') !== (cancelled ? 'cancelled' : 'active') || !recent(timestamp)) return { error: 'Không có quyền gửi thông báo.', status: 403 };
 
     key = cancelled ? 'cancelled:' + body.appointmentId : body.appointmentId;
-    title = cancelled ? 'Lịch đã hủy' : 'Có lịch đặt mới';
+    title = `[${groupName}] ` + (cancelled ? 'Lịch đã hủy' : 'Có lịch đặt mới');
     message = actor + (cancelled ? ' đã hủy lịch' : ' vừa đặt lịch') + ' cho ' + text(appt, 'customerName').slice(0, 100)
       + ' · ' + displayDate(text(appt, 'date')) + ' · ' + text(appt, 'startTime') + '–' + text(appt, 'endTime');
   }
-  await sendPush(env, await groupRecipients(env, token, groupId), key, title, message);
+  await sendPush(env, await groupRecipients(env, token, groupId), key, title, message, groupId);
   return { ok: true };
 }
 
@@ -160,13 +400,13 @@ export async function sendMorningNotifications(env, token, scheduledTime) {
         : groupName + ' chưa có lịch hôm nay.';
 
       try {
-        await sendPush(env, recipients, 'morning:' + group.id + ':' + today, 'Lịch hôm nay · ' + displayDate(today), summary);
+        await sendPush(env, recipients, 'morning:' + group.id + ':' + today, `[${groupName}] Lịch hôm nay · ` + displayDate(today), summary, group.id);
       } catch { failures.push(group.id + ':morning'); }
       for (const a of active.filter(a => text(a.fields, 'date') === ahead)) {
         try {
-          await sendPush(env, recipients, 'two-days:' + a.id + ':' + ahead, 'Nhắc lịch trước 2 ngày',
+          await sendPush(env, recipients, 'two-days:' + a.id + ':' + ahead, `[${groupName}] Nhắc lịch trước 2 ngày`,
             displayDate(ahead) + ' · ' + text(a.fields, 'startTime') + '–' + text(a.fields, 'endTime')
-            + ' · Khách: ' + text(a.fields, 'customerName').slice(0, 100) + ' · ' + groupName);
+            + ' · Khách: ' + text(a.fields, 'customerName').slice(0, 100) + ' · ' + groupName, group.id);
         } catch { failures.push(group.id + ':two-days:' + a.id); }
       }
     } catch { failures.push(group.id + ':data'); }
@@ -188,7 +428,7 @@ export default {
     headers['Access-Control-Allow-Origin'] = origin;
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
     const path = new URL(request.url).pathname;
-    if (request.method !== 'POST' || !['/notify-new', '/notify-cancelled', '/notify-joined', '/notify-left', '/notify-disbanded'].includes(path)) return reply({ error: 'Not found' }, 404, headers);
+    if (request.method !== 'POST' || !['/notify-new', '/notify-cancelled', '/notify-joined', '/notify-left', '/notify-disbanded', '/leave-group', '/disband-group'].includes(path)) return reply({ error: 'Not found' }, 404, headers);
     if (!env.FIREBASE_PROJECT_ID || !env.FIREBASE_WEB_API_KEY || !env.ONESIGNAL_APP_ID || !env.ONESIGNAL_REST_API_KEY || !env.PUSH_RATE_LIMITER) return reply({ error: 'Worker chưa cấu hình đầy đủ.' }, 503, headers);
     try {
       const bearer = request.headers.get('Authorization') || '';
@@ -207,7 +447,9 @@ export default {
       let body;
       try { body = JSON.parse(raw); } catch { return reply({ error: 'JSON không hợp lệ.' }, 400, headers); }
       if (!body || typeof body !== 'object' || Array.isArray(body)) return reply({ error: 'JSON không hợp lệ.' }, 400, headers);
-      const result = await notifyEvent(env, token, account.localId, path, body);
+      const result = (path === '/leave-group' || path === '/disband-group')
+        ? await handleServerGroupAction(env, account.localId, path, body)
+        : await notifyEvent(env, token, account.localId, path, body);
       return reply(result, result.status || 200, headers);
     } catch (error) {
       console.error('push_event_failed', { route: path, status: error.status || 502, message: error.message });
