@@ -1096,9 +1096,13 @@ function bindEvents() {
   const isStandalone =
     window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
   const isMobileOrSafari = /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+  const openedViaInviteLink = Boolean(readPendingInvite() || /[?&]invite=/i.test(window.location.search));
 
   if (!isStandalone && isMobileOrSafari) {
     installBtn.classList.remove('hidden');
+  }
+
+  if (!isStandalone && isMobileOrSafari && !openedViaInviteLink) {
     const installModal = document.getElementById('install-modal');
     const installTitle = document.getElementById('install-modal-title');
     if (installTitle) installTitle.textContent = 'Cài app để sử dụng';
