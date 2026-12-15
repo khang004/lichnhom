@@ -170,7 +170,7 @@ function extractInviteCode(raw) {
   return str.toUpperCase();
 }
 
-async function verifyInviteCode(rawCode) {
+export async function verifyInviteCode(rawCode) {
   const code = extractInviteCode(rawCode);
   if (!code) throw new Error('Vui lòng nhập mã mời nhóm.');
   const snap = await getDoc(doc(db, 'groups', code));

@@ -22,7 +22,8 @@ import {
   subscribeUsers,
   updateAppointment,
   updateOwnProfile,
-  updateTeamMember
+  updateTeamMember,
+  verifyInviteCode
 } from './firebase-service.js';
 import { clearHolidayDecorations, initHolidayDecorations, syncHolidayForDates } from './holidays.js';
 import { initMobileInputs } from './mobile-inputs.js';
@@ -982,6 +983,7 @@ function showScreen(screenName) {
 function bindEvents() {
   let qrMediaStream = null;
   let qrScanTimer = 0;
+  let activeQrBoxId = '';
   const stopQrCamera = () => {
     if (qrScanTimer) {
       clearTimeout(qrScanTimer);
@@ -991,15 +993,20 @@ function bindEvents() {
       qrMediaStream.getTracks().forEach((t) => t.stop());
       qrMediaStream = null;
     }
-    const videoEl = document.getElementById('qr-camera-video');
-    if (videoEl) videoEl.srcObject = null;
-    document.getElementById('qr-scanner-box')?.classList.add('hidden');
+    activeQrBoxId = '';
+    ['qr-camera-video', 'team-qr-camera-video'].forEach((vid) => {
+      const el = document.getElementById(vid);
+      if (el) el.srcObject = null;
+    });
+    ['qr-scanner-box', 'team-qr-scanner-box'].forEach((bid) => {
+      document.getElementById(bid)?.classList.add('hidden');
+    });
   };
 
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const targetId = btn.getAttribute('data-close-modal');
-      if (targetId === 'group-setup-modal') stopQrCamera();
+      if (targetId === 'group-setup-modal' || targetId === 'team-modal') stopQrCamera();
       closeModal(targetId);
     });
   });
@@ -1007,7 +1014,7 @@ function bindEvents() {
     backdrop.addEventListener('click', (e) => {
       if (backdrop.dataset.locked === '1') return;
       if (e.target === backdrop) {
-        if (backdrop.id === 'group-setup-modal') stopQrCamera();
+        if (backdrop.id === 'group-setup-modal' || backdrop.id === 'team-modal') stopQrCamera();
         closeModal(backdrop.id);
       }
     });
@@ -2145,6 +2152,7 @@ function bindEvents() {
     listSection?.classList.toggle('hidden', !isList);
     qrSection?.classList.toggle('hidden', !isQr);
     createSection?.classList.toggle('hidden', !isCreate);
+    if (!isQr) stopQrCamera();
     if (isQr) renderTeamQrPreview();
   };
   tabListBtn?.addEventListener('click', () => switchTeamTab('list'));
@@ -2432,22 +2440,21 @@ function bindEvents() {
     }
   });
 
-  document.getElementById('btn-stop-qr-camera')?.addEventListener('click', stopQrCamera);
-
-  document.getElementById('btn-scan-qr-camera')?.addEventListener('click', async () => {
-    const errEl = document.getElementById('group-setup-error');
-    const box = document.getElementById('qr-scanner-box');
-    const videoEl = document.getElementById('qr-camera-video');
+  const startQrCameraInto = async ({ boxId, videoId, errEl, onDecoded }) => {
     errEl?.classList.add('hidden');
     if (qrMediaStream) {
+      const sameBox = activeQrBoxId === boxId;
       stopQrCamera();
-      return;
+      if (sameBox) return;
     }
+    const box = document.getElementById(boxId);
+    const videoEl = document.getElementById(videoId);
     if (!navigator.mediaDevices?.getUserMedia || !videoEl || !box) {
-      showToast('Thiết bị không mở được camera trực tiếp. Hãy dùng "Chọn ảnh QR".', 'info');
+      showToast('Thiết bị không mở được camera trực tiếp. Hãy dùng "Chọn ảnh QR" hoặc nhập mã.', 'info');
       return;
     }
     try {
+      activeQrBoxId = boxId;
       qrMediaStream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' } },
         audio: false
@@ -2457,11 +2464,11 @@ function bindEvents() {
       box.classList.remove('hidden');
 
       const scanLoop = async () => {
-        if (!qrMediaStream) return;
+        if (!qrMediaStream || activeQrBoxId !== boxId) return;
         if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
           try {
             const decoded = await decodeQrFromSource(videoEl, videoEl.videoWidth, videoEl.videoHeight);
-            if (decoded && submitDecodedQrInvite(decoded)) return;
+            if (decoded && (await onDecoded(decoded))) return;
           } catch (_) {}
         }
         qrScanTimer = setTimeout(scanLoop, 320);
@@ -2469,8 +2476,64 @@ function bindEvents() {
       qrScanTimer = setTimeout(scanLoop, 300);
     } catch (_) {
       stopQrCamera();
-      showToast('Không có quyền camera hoặc thiết bị chặn camera. Hãy dùng "Chọn ảnh QR" hoặc dán mã.', 'error');
+      showToast('Không có quyền camera hoặc thiết bị chặn camera.', 'error');
     }
+  };
+
+  document.getElementById('btn-stop-qr-camera')?.addEventListener('click', stopQrCamera);
+  document.getElementById('btn-team-stop-qr')?.addEventListener('click', stopQrCamera);
+
+  document.getElementById('btn-scan-qr-camera')?.addEventListener('click', () => {
+    void startQrCameraInto({
+      boxId: 'qr-scanner-box',
+      videoId: 'qr-camera-video',
+      errEl: document.getElementById('group-setup-error'),
+      onDecoded: (decoded) => submitDecodedQrInvite(decoded)
+    });
+  });
+
+  document.getElementById('btn-team-scan-qr')?.addEventListener('click', () => {
+    void startQrCameraInto({
+      boxId: 'team-qr-scanner-box',
+      videoId: 'team-qr-camera-video',
+      onDecoded: async (decoded) => {
+        const code = extractInviteFromInput(decoded);
+        if (!code) return false;
+        stopQrCamera();
+        const user = state.currentUser;
+        if (!user?.uid) return true;
+        if (user.groupId && user.groupId.toUpperCase() === code) {
+          showToast(`Bạn đang ở trong nhóm "${user.groupName || code}" rồi.`, 'info');
+          return true;
+        }
+        if (user.groupId && user.role === 'leader') {
+          showToast('Bạn đang là Trưởng nhóm hiện tại. Hãy giải tán nhóm trước khi chuyển sang nhóm khác.', 'error');
+          return true;
+        }
+        try {
+          const target = await verifyInviteCode(code);
+          if (user.groupId) {
+            const ok = await askConfirm(
+              'Chuyển sang nhóm mới?',
+              `Bạn có muốn rời nhóm "${user.groupName || user.groupId}" để tham gia nhóm "${target.groupName}"?`,
+              'Tham gia'
+            );
+            if (!ok) return true;
+            try {
+              await notifyGroupViaWorker('left', {});
+            } catch (_) {}
+            await leaveGroup(user.uid);
+          }
+          const info = await assignGroupToCurrentUser({ uid: user.uid, mode: 'join', inviteCode: target.groupId });
+          void notifyGroupViaWorker('joined', {});
+          closeModal('team-modal');
+          showToast(`Đã tham gia nhóm ${info.groupName}!`, 'success');
+        } catch (err) {
+          showToast(err.message || 'Không thể tham gia nhóm từ mã QR này.', 'error');
+        }
+        return true;
+      }
+    });
   });
 
   document.getElementById('btn-banner-create-group').addEventListener('click', () => {
