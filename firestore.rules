@@ -2,82 +2,315 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
+    function hasMe() { return exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
     function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
-    function active() { return signedIn() && me().active == true && me().groupId is string && me().groupId.size() > 0 && groupExists(me().groupId); }
-    function leader() { return active() && me().role == 'leader'; }
+    function groupActive(code) {
+      return exists(/databases/$(database)/documents/groups/$(code))
+        && get(/databases/$(database)/documents/groups/$(code)).data.get('active', true) == true;
+    }
     function groupExists(code) {
-      return (exists(/databases/$(database)/documents/groups/$(code)) && get(/databases/$(database)/documents/groups/$(code)).data.get('active', true) == true)
-        || (existsAfter(/databases/$(database)/documents/groups/$(code)) && getAfter(/databases/$(database)/documents/groups/$(code)).data.get('active', true) == true);
+      return groupActive(code)
+        || (existsAfter(/databases/$(database)/documents/groups/$(code))
+          && getAfter(/databases/$(database)/documents/groups/$(code)).data.get('active', true) == true);
     }
     function creator(code) {
       return (exists(/databases/$(database)/documents/groups/$(code)) && get(/databases/$(database)/documents/groups/$(code)).data.createdBy == request.auth.uid)
         || (existsAfter(/databases/$(database)/documents/groups/$(code)) && getAfter(/databases/$(database)/documents/groups/$(code)).data.createdBy == request.auth.uid);
     }
-    function validProfile(d) {
-      return d.keys().hasOnly(['name','email','role','color','avatarUrl','groupId','groupName','groupJoinedAt','active','createdAt','updatedAt'])
-        && d.name is string && d.name.size() > 0 && d.name.size() <= 100
-        && d.email is string && d.email.size() <= 254
-        && d.role in ['leader','member'] && d.active is bool
+    function myGroupIds() {
+      let g = me().get('groupIds', []);
+      return g is list ? g : [];
+    }
+    function memberActiveIn(code) {
+      return !exists(/databases/$(database)/documents/groups/$(code)/members/$(request.auth.uid))
+        || get(/databases/$(database)/documents/groups/$(code)/members/$(request.auth.uid)).data.get('active', true) == true;
+    }
+    function isMemberRecord(code) {
+      return signedIn() && hasMe() && me().get('active', true) == true
+        && code is string && code.size() > 0 && groupActive(code)
+        && (code in myGroupIds() || me().get('groupId', '') == code);
+    }
+    function inGroup(code) {
+      return isMemberRecord(code) && memberActiveIn(code);
+    }
+    function roleInUser(u, code) {
+      let m = u.get('memberships', {});
+      let mMap = m is map ? m : {};
+      let r = (code in mMap)
+        ? (mMap[code] is map ? mMap[code].get('role', 'member') : 'member')
+        : (u.get('groupId', '') == code ? u.get('role', 'member') : 'member');
+      return r in ['leader', 'deputy', 'member'] ? r : 'member';
+    }
+    function leaderOf(code) { return inGroup(code) && roleInUser(me(), code) == 'leader'; }
+    function deputyOf(code) { return inGroup(code) && roleInUser(me(), code) == 'deputy'; }
+
+    function validProfileCore(d) {
+      return d.name is string && d.name.size() > 0 && d.name.size() <= 100
+        && d.get('email', '') is string && d.get('email', '').size() <= 254
+        && d.role in ['leader','deputy','member'] && d.active is bool
         && d.color is string && d.color.matches('^#[0-9a-fA-F]{6}$')
-        && d.get('avatarUrl', '') is string && d.get('avatarUrl', '').size() <= 100000
-        && d.get('groupId', '') is string && d.get('groupName', '') is string;
+        && (d.get('avatarUrl', '') == null || (d.get('avatarUrl', '') is string && d.get('avatarUrl', '').size() <= 100000))
+        && (d.get('groupId', '') == null || d.get('groupId', '') is string)
+        && (d.get('groupName', '') == null || d.get('groupName', '') is string)
+        && (d.get('groupIds', []) == null || d.get('groupIds', []) is list)
+        && (d.get('memberships', {}) == null || d.get('memberships', {}) is map)
+        && (d.get('lastGroupId', '') == null || d.get('lastGroupId', '') is string);
     }
-    function joinAllowed(d) {
-      return (d.role == 'member' && (d.groupId == '' || groupExists(d.groupId)))
-        || (d.role == 'leader' && creator(d.groupId));
+
+    function validProfile(d) {
+      return d.keys().hasOnly(['name','email','role','color','avatarUrl','groupId','groupName','groupJoinedAt','groupIds','memberships','lastGroupId','active','createdAt','updatedAt'])
+        && validProfileCore(d);
     }
-    function validMembershipChange(before, after) {
-      return before.get('groupId', '') == after.get('groupId', '')
-        ? before.get('groupJoinedAt', null) == after.get('groupJoinedAt', null)
-        : (after.groupId == '' ? after.get('groupJoinedAt', null) == null : after.groupJoinedAt == request.time);
+
+    function validMembershipEntry(entry, code, checkTime) {
+      return entry is map
+        && entry.keys().hasOnly(['groupName','role','joinedAt'])
+        && entry.get('groupName', '') is string
+        && entry.get('role', 'member') in ['leader','deputy','member']
+        && (!checkTime || entry.get('joinedAt', null) == request.time);
     }
+
+    function validCreateMemberships(d) {
+      let gid = d.get('groupId', '');
+      let gids = d.get('groupIds', []);
+      let mems = d.get('memberships', {});
+      let lastGid = d.get('lastGroupId', '');
+      return gids is list && mems is map && lastGid is string
+        && (gid == ''
+          ? (d.role == 'member' && d.get('groupJoinedAt', null) == null
+            && gids.size() == 0 && mems.size() == 0 && lastGid == '')
+          : (d.groupJoinedAt == request.time
+            && (lastGid == '' || lastGid == gid)
+            && (gids.size() == 0 || (gids.size() == 1 && gids[0] == gid))
+            && (mems.size() == 0
+              || (mems.keys().hasOnly([gid]) && validMembershipEntry(mems[gid], gid, true) && mems[gid].role == d.role))));
+    }
+
+    function selfJoinAllowed(d, code) {
+      let role = roleInUser(d, code);
+      return (role == 'member' && groupExists(code))
+        || (role == 'leader' && creator(code) && groupExists(code));
+    }
+
+    function validSelfMultiGroupChange(before, after) {
+      let bm = before.get('memberships', {}) is map ? before.get('memberships', {}) : {};
+      let am = after.get('memberships', {}) is map ? after.get('memberships', {}) : {};
+      let bg = before.get('groupIds', []) is list ? before.get('groupIds', []) : [];
+      let ag = after.get('groupIds', []) is list ? after.get('groupIds', []) : [];
+      let added = am.diff(bm).addedKeys();
+      let removed = am.diff(bm).removedKeys();
+      let changed = am.diff(bm).changedKeys();
+      let gid = after.get('lastGroupId', after.get('groupId', ''));
+      let activeValid = after.groupId == ''
+        ? (ag.size() == 0 && after.role == 'member' && after.get('groupJoinedAt', null) == null)
+        : (after.groupId in ag && after.groupId in am && after.role == am[after.groupId].role);
+      return activeValid && (
+        // Không thay đổi danh sách nhóm (chỉ chuyển nhóm đang xem hoặc đồng bộ groupIds khớp memberships)
+        (added.size() == 0 && removed.size() == 0 && changed.size() == 0 && (ag.toSet() == bg.toSet() || ag.toSet() == am.keys()))
+        // Hoặc lần đầu chuẩn hoá nhóm cũ lên memberships
+        || (bm.size() == 0 && before.get('groupId', '') != ''
+          && am.keys().hasOnly([before.groupId]) && ag.toSet() == [before.groupId].toSet()
+          && validMembershipEntry(am[before.groupId], before.groupId, false)
+          && am[before.groupId].role == before.get('role', 'member'))
+        // Hoặc tham gia / tạo thêm 1 nhóm mới
+        || (added.size() == 1 && removed.size() == 0 && changed.size() == 0
+          && gid is string && gid.size() > 0 && added.hasOnly([gid])
+          && ag.toSet() == bg.toSet().union([gid].toSet())
+          && validMembershipEntry(am[gid], gid, true)
+          && selfJoinAllowed(after, gid))
+        // Hoặc rời 1 nhóm (thành viên/phó nhóm tự rời, hoặc nhóm đã giải tán/không còn)
+        || (removed.size() == 1 && added.size() == 0 && changed.size() == 0
+          && gid is string && gid.size() > 0 && removed.hasOnly([gid])
+          && !(gid in ag) && ag.toSet().union([gid].toSet()) == bg.toSet()
+          && (!groupActive(gid) || roleInUser(before, gid) != 'leader'))
+      );
+    }
+
+    function validLeaderTargetChange(before, after) {
+      let bm = before.get('memberships', {}) is map ? before.get('memberships', {}) : {};
+      let am = after.get('memberships', {}) is map ? after.get('memberships', {}) : {};
+      let bg = before.get('groupIds', []) is list ? before.get('groupIds', []) : [];
+      let ag = after.get('groupIds', []) is list ? after.get('groupIds', []) : [];
+      let added = am.diff(bm).addedKeys();
+      let removed = am.diff(bm).removedKeys();
+      let changed = am.diff(bm).changedKeys();
+      let affected = am.diff(bm).affectedKeys();
+      let gid = after.get('lastGroupId', before.get('groupId', ''));
+      return gid is string && gid.size() > 0 && leaderOf(gid)
+        && (
+          (affected.size() == 0 && ag.toSet() == bg.toSet())
+          || (added.size() == 1 && removed.size() == 0 && changed.size() == 0
+            && added.hasOnly([gid])
+            && ag.toSet() == bg.toSet().union([gid].toSet())
+            && validMembershipEntry(am[gid], gid, false))
+          || (changed.size() == 1 && added.size() == 0 && removed.size() == 0
+            && changed.hasOnly([gid])
+            && ag.toSet() == bg.toSet()
+            && am[gid].role in ['leader','deputy','member'])
+          || (removed.size() == 1 && added.size() == 0 && changed.size() == 0
+            && removed.hasOnly([gid])
+            && !(gid in ag) && ag.toSet().union([gid].toSet()) == bg.toSet())
+        )
+        && (after.get('groupId', '') == '' || after.groupId in ag || after.groupId == before.get('groupId', ''));
+    }
+
+    function validDeputyTargetRemove(before, after) {
+      let bm = before.get('memberships', {}) is map ? before.get('memberships', {}) : {};
+      let am = after.get('memberships', {}) is map ? after.get('memberships', {}) : {};
+      let bg = before.get('groupIds', []) is list ? before.get('groupIds', []) : [];
+      let ag = after.get('groupIds', []) is list ? after.get('groupIds', []) : [];
+      let added = am.diff(bm).addedKeys();
+      let removed = am.diff(bm).removedKeys();
+      let changed = am.diff(bm).changedKeys();
+      let gid = after.get('lastGroupId', before.get('groupId', ''));
+      let activeOk = before.get('groupId', '') == gid
+        ? (ag.size() == 0
+            ? (after.get('groupId', '') == '' && after.get('role', 'member') == 'member')
+            : (after.groupId in ag && after.groupId in am && after.role == am[after.groupId].role))
+        : (after.get('groupId', '') == before.get('groupId', '') && after.get('role', 'member') == before.get('role', 'member'));
+      return gid is string && gid.size() > 0 && deputyOf(gid)
+        && roleInUser(before, gid) == 'member'
+        && activeOk
+        && (
+          (removed.size() == 1 && added.size() == 0 && changed.size() == 0
+            && removed.hasOnly([gid])
+            && !(gid in ag) && ag.toSet().union([gid].toSet()) == bg.toSet())
+          || (bm.size() == 0 && am.size() == 0 && bg.size() == 0 && ag.size() == 0
+            && before.get('groupId', '') == gid && after.get('groupId', '') == '')
+        );
+    }
+
+    function validGroupAppearance(d) {
+      return (d.get('avatarUrl', '') == null || (d.get('avatarUrl', '') is string && d.get('avatarUrl', '').size() <= 100000))
+        && (d.get('color', '') == null || d.get('color', '') == '' || (d.get('color', '') is string && d.get('color', '').matches('^#[0-9a-fA-F]{6}$')))
+        && (d.get('icon', '') == null || (d.get('icon', '') is string && d.get('icon', '').size() <= 16));
+    }
+
     match /groups/{code} {
       allow get: if signedIn();
       allow list: if false;
-      allow create: if signedIn() && me().get('active', true) == true && (me().get('groupId', '') == '' || me().get('groupId', '') == null)
+      allow create: if signedIn() && hasMe() && me().get('active', true) == true
         && code.matches('^[A-Z0-9-]{4,20}$')
-        && request.resource.data.keys().hasOnly(['code','name','createdBy','createdAt','active'])
+        && request.resource.data.keys().hasOnly(['code','name','createdBy','createdAt','active','avatarUrl','color','icon'])
         && request.resource.data.active == true && request.resource.data.code == code && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100
-        && request.resource.data.createdAt == request.time;
-      allow update: if leader() && me().groupId == code
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','active'])
+        && request.resource.data.createdAt == request.time
+        && validGroupAppearance(request.resource.data);
+      allow update: if leaderOf(code)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','active','avatarUrl','color','icon'])
         && request.resource.data.get('active', true) is bool
-        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100;
-      allow delete: if leader() && me().groupId == code;
+        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100
+        && validGroupAppearance(request.resource.data);
+      allow delete: if leaderOf(code);
+
+      match /members/{uid} {
+        allow read: if signedIn() && (uid == request.auth.uid || isMemberRecord(code));
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly(['uid','groupId','name','email','role','color','avatarUrl','active','joinedAt','updatedAt'])
+          && request.resource.data.uid == uid && request.resource.data.groupId == code
+          && request.resource.data.role in ['leader','deputy','member'] && request.resource.data.active is bool
+          && request.resource.data.color is string && request.resource.data.color.matches('^#[0-9a-fA-F]{6}$')
+          && (
+            (uid == request.auth.uid && hasMe() && me().get('active', true) == true && groupExists(code)
+              && request.resource.data.active == true
+              && (request.resource.data.role == 'member' || creator(code)))
+            || leaderOf(code)
+            || (deputyOf(code)
+              && uid != request.auth.uid
+              && request.resource.data.role == 'member'
+              && exists(/databases/$(database)/documents/users/$(uid))
+              && roleInUser(get(/databases/$(database)/documents/users/$(uid)).data, code) == 'member')
+          );
+        allow update: if signedIn() && (
+          (uid == request.auth.uid
+            && (inGroup(code) || (hasMe() && me().get('active', true) == true && groupExists(code) && resource.data.get('active', true) == true))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','color','avatarUrl','updatedAt']))
+          || leaderOf(code)
+          || (deputyOf(code)
+            && uid != request.auth.uid
+            && resource.data.get('role', 'member') == 'member'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active','updatedAt'])
+            && request.resource.data.active is bool)
+        );
+        allow delete: if signedIn() && (
+          leaderOf(code)
+          || (uid == request.auth.uid && (!groupActive(code) || roleInUser(me(), code) != 'leader'))
+          || (deputyOf(code)
+            && uid != request.auth.uid
+            && resource.data.get('role', 'member') == 'member')
+        );
+      }
     }
+
+    function targetGroupIds(d) {
+      let g = d.get('groupIds', []);
+      return g is list ? g : [];
+    }
+    function hasSharedActiveGroupAt(tIds, mIds, i) {
+      return mIds.size() > i && (mIds[i] in tIds) && inGroup(mIds[i]);
+    }
+    function sharesActiveGroup(targetData) {
+      let tIds = targetGroupIds(targetData);
+      let mIds = myGroupIds();
+      return (me().get('groupId', '') != '' && (me().get('groupId', '') in tIds) && inGroup(me().get('groupId', '')))
+        || hasSharedActiveGroupAt(tIds, mIds, 0)
+        || hasSharedActiveGroupAt(tIds, mIds, 1)
+        || hasSharedActiveGroupAt(tIds, mIds, 2)
+        || hasSharedActiveGroupAt(tIds, mIds, 3)
+        || hasSharedActiveGroupAt(tIds, mIds, 4)
+        || hasSharedActiveGroupAt(tIds, mIds, 5)
+        || hasSharedActiveGroupAt(tIds, mIds, 6)
+        || hasSharedActiveGroupAt(tIds, mIds, 7)
+        || hasSharedActiveGroupAt(tIds, mIds, 8)
+        || hasSharedActiveGroupAt(tIds, mIds, 9)
+        || hasSharedActiveGroupAt(tIds, mIds, 10)
+        || hasSharedActiveGroupAt(tIds, mIds, 11)
+        || hasSharedActiveGroupAt(tIds, mIds, 12)
+        || hasSharedActiveGroupAt(tIds, mIds, 13)
+        || hasSharedActiveGroupAt(tIds, mIds, 14)
+        || hasSharedActiveGroupAt(tIds, mIds, 15);
+    }
+
     match /users/{uid} {
-      allow read: if signedIn() && (uid == request.auth.uid || (active() && resource.data.groupId == me().groupId));
+      allow get: if signedIn() && (
+        uid == request.auth.uid
+        || inGroup(resource.data.groupId)
+        || (hasMe() && me().get('active', true) == true && sharesActiveGroup(resource.data))
+      );
+      allow list: if signedIn() && inGroup(resource.data.groupId);
       allow create: if signedIn() && validProfile(request.resource.data)
         && request.resource.data.active == true && request.resource.data.createdAt == request.time
-        && (request.resource.data.groupId == '' ? request.resource.data.get('groupJoinedAt', null) == null : request.resource.data.groupJoinedAt == request.time)
-        && ((uid == request.auth.uid && request.resource.data.email == request.auth.token.email && joinAllowed(request.resource.data))
-          || (leader() && request.resource.data.groupId == me().groupId));
+        && validCreateMemberships(request.resource.data)
+        && ((uid == request.auth.uid && request.resource.data.email == request.auth.token.email
+            && (request.resource.data.groupId == '' || (groupExists(request.resource.data.groupId) && (request.resource.data.role == 'member' || creator(request.resource.data.groupId)))))
+          || (leaderOf(request.resource.data.groupId)));
       allow update: if signedIn()
-        && validMembershipChange(resource.data, request.resource.data)
         && request.resource.data.updatedAt == request.time
         && request.resource.data.get('email', '') == resource.data.get('email', '')
         && request.resource.data.get('createdAt', null) == resource.data.get('createdAt', null)
         && (
+          // Tự sửa hồ sơ cá nhân
           (uid == request.auth.uid && resource.data.get('active', true) == true
-            && validProfile(request.resource.data)
+            && validProfileCore(request.resource.data)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','color','avatarUrl','updatedAt']))
-          || (leader() && resource.data.groupId == me().groupId
-            && request.resource.data.role in ['leader','member']
-            && request.resource.data.get('groupId', '') is string
-            && request.resource.data.get('groupName', '') is string
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','color','avatarUrl','role','active','groupId','groupName','groupJoinedAt','updatedAt'])
-            && (request.resource.data.groupId == me().groupId || (request.resource.data.groupId == '' && request.resource.data.role == 'member')))
+          // Tự thêm/rời/chuyển nhóm (hỗ trợ nhiều nhóm)
           || (uid == request.auth.uid && resource.data.get('active', true) == true
-            && request.resource.data.role in ['leader','member']
-            && request.resource.data.get('groupId', '') is string
-            && request.resource.data.get('groupName', '') is string
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['groupId','groupName','groupJoinedAt','role','updatedAt'])
-            && (((resource.data.get('groupId', '') == '' || resource.data.get('groupId', '') == null) && joinAllowed(request.resource.data))
-              || ((resource.data.role == 'member' || !groupExists(resource.data.groupId)) && request.resource.data.groupId == '' && request.resource.data.role == 'member')))
+            && validProfileCore(request.resource.data)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['groupId','groupName','groupJoinedAt','role','groupIds','memberships','lastGroupId','updatedAt'])
+            && validSelfMultiGroupChange(resource.data, request.resource.data))
+          // Trưởng nhóm quản lý thành viên trong đúng nhóm của mình
+          || (validProfileCore(request.resource.data)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','color','avatarUrl','role','active','groupId','groupName','groupJoinedAt','groupIds','memberships','lastGroupId','updatedAt'])
+            && validLeaderTargetChange(resource.data, request.resource.data))
+          // Phó nhóm chỉ được xóa thành viên thường khỏi nhóm
+          || (uid != request.auth.uid
+            && validProfileCore(request.resource.data)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['groupId','groupName','groupJoinedAt','role','groupIds','memberships','lastGroupId','updatedAt'])
+            && validDeputyTargetRemove(resource.data, request.resource.data))
         );
       allow delete: if false;
     }
+
     function lockId(d) { return d.groupId + '_' + d.assigneeId + '_' + d.date; }
     function validAppointment(d) {
       return d.keys().hasOnly(['groupId','assigneeId','customerName','customerPhone','service','location','date','startTime','endTime','startMin','endMin','price','status','createdBy','createdAt','updatedAt','updatedBy','cancelReason','cancelledBy','cancelledAt'])
@@ -95,7 +328,12 @@ service cloud.firestore {
     }
     function validAssignee(d) {
       let u = get(/databases/$(database)/documents/users/$(d.assigneeId)).data;
-      return u.active == true && u.groupId == d.groupId;
+      let ug = u.get('groupIds', []);
+      let ua = exists(/databases/$(database)/documents/groups/$(d.groupId)/members/$(d.assigneeId))
+        ? get(/databases/$(database)/documents/groups/$(d.groupId)/members/$(d.assigneeId)).data.get('active', true)
+        : true;
+      return u.get('active', true) == true && ua == true
+        && (d.groupId in (ug is list ? ug : []) || u.get('groupId', '') == d.groupId);
     }
     function reserved(d, id) {
       let key = lockId(d);
@@ -107,35 +345,38 @@ service cloud.firestore {
       let key = lockId(d);
       return !(id in getAfter(/databases/$(database)/documents/dayLocks/$(key)).data.slots);
     }
+
     match /appointments/{id} {
-      allow read: if active() && resource.data.groupId == me().groupId;
-      allow create: if active() && groupExists(me().groupId) && validAppointment(request.resource.data)
-        && request.resource.data.groupId == me().groupId && request.resource.data.status == 'active'
+      allow read: if inGroup(resource.data.groupId)
+        || (signedIn() && hasMe() && me().get('active', true) == true
+          && resource.data.assigneeId == request.auth.uid
+          && memberActiveIn(resource.data.groupId));
+      allow create: if inGroup(request.resource.data.groupId) && validAppointment(request.resource.data)
+        && request.resource.data.status == 'active'
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time
         && !request.resource.data.keys().hasAny(['cancelledBy','cancelledAt','cancelReason','updatedBy'])
-        && (leader() || request.resource.data.assigneeId == request.auth.uid)
+        && (request.resource.data.assigneeId == request.auth.uid || leaderOf(request.resource.data.groupId))
         && validAssignee(request.resource.data) && reserved(request.resource.data, id);
-      allow update: if active() && resource.data.groupId == me().groupId
+      allow update: if inGroup(resource.data.groupId)
         && resource.data.status == 'active' && request.resource.data.groupId == resource.data.groupId
         && request.resource.data.createdBy == resource.data.createdBy && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.updatedAt == request.time
-        && (leader() || (resource.data.assigneeId == request.auth.uid && request.resource.data.assigneeId == request.auth.uid))
+        && (leaderOf(resource.data.groupId) || (resource.data.assigneeId == request.auth.uid && request.resource.data.assigneeId == request.auth.uid))
         && (
           (request.resource.data.status == 'cancelled'
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','cancelReason','cancelledBy','cancelledAt','updatedAt'])
             && request.resource.data.cancelledBy == request.auth.uid && request.resource.data.cancelledAt == request.time
             && request.resource.data.cancelReason is string && request.resource.data.cancelReason.size() <= 1000
             && released(resource.data, id))
-          || (request.resource.data.status == 'active' && groupExists(me().groupId)
+          || (request.resource.data.status == 'active' && groupActive(resource.data.groupId)
             && validAppointment(request.resource.data) && validAssignee(request.resource.data)
             && request.resource.data.updatedBy == request.auth.uid
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assigneeId','customerName','customerPhone','service','location','date','startTime','endTime','startMin','endMin','price','updatedBy','updatedAt'])
             && reserved(request.resource.data, id)
             && (lockId(request.resource.data) == lockId(resource.data) || released(resource.data, id)))
         );
-      allow delete: if leader() && resource.data.groupId == me().groupId
-        && released(resource.data, id);
+      allow delete: if leaderOf(resource.data.groupId) && released(resource.data, id);
     }
 
     function validSlotValue(slot, previousEnd) {
@@ -158,7 +399,7 @@ service cloud.firestore {
     function changedSlotMatches(d) {
       return existsAfter(/databases/$(database)/documents/appointments/$(d.appointmentId))
         ? existingSlotMatches(d)
-        : (leader()
+        : (leaderOf(d.groupId)
           && get(/databases/$(database)/documents/appointments/$(d.appointmentId)).data.groupId == d.groupId
           && get(/databases/$(database)/documents/appointments/$(d.appointmentId)).data.assigneeId == d.assigneeId
           && get(/databases/$(database)/documents/appointments/$(d.appointmentId)).data.date == d.date
@@ -166,19 +407,19 @@ service cloud.firestore {
     }
     function existingSlotMatches(d) {
       let a = getAfter(/databases/$(database)/documents/appointments/$(d.appointmentId)).data;
-      return a.groupId == d.groupId && (leader() || a.assigneeId == request.auth.uid)
+      return a.groupId == d.groupId && (a.assigneeId == request.auth.uid || leaderOf(d.groupId))
         && (a.status == 'active' && a.assigneeId == d.assigneeId && a.date == d.date
           ? d.slots[d.appointmentId] == {'startMin': a.startMin, 'endMin': a.endMin}
           : !(d.appointmentId in d.slots));
     }
     match /dayLocks/{id} {
-      allow get: if active() && (resource == null || resource.data.groupId == me().groupId);
+      allow get: if signedIn() && (resource == null || inGroup(resource.data.groupId));
       allow list: if false;
-      allow create, update: if active()
+      allow create, update: if inGroup(request.resource.data.groupId)
         && request.resource.data.keys().hasOnly(['groupId','assigneeId','date','slots','sortedIds','appointmentId','updatedAt'])
-        && request.resource.data.groupId == me().groupId && id == lockId(request.resource.data)
+        && id == lockId(request.resource.data)
         && (resource == null || (resource.data.groupId == request.resource.data.groupId && resource.data.assigneeId == request.resource.data.assigneeId && resource.data.date == request.resource.data.date))
-        && (leader() || request.resource.data.assigneeId == request.auth.uid)
+        && (request.resource.data.assigneeId == request.auth.uid || leaderOf(request.resource.data.groupId))
         && request.resource.data.updatedAt == request.time
         && request.resource.data.appointmentId is string
         && request.resource.data.slots is map && request.resource.data.sortedIds is list
