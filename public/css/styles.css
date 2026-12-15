@@ -3910,6 +3910,15 @@ body.modal-open .month-grid {
     padding-bottom: 20px;
   }
 
+  .keyboard-open .modal-sheet .modal-actions,
+  .keyboard-open #profile-modal .modal-actions,
+  .keyboard-open #appointment-modal .appt-lotus-actions,
+  .keyboard-open #detail-modal .modal-actions {
+    position: static;
+    bottom: auto;
+    padding-bottom: 10px;
+  }
+
   .keyboard-open .login-view {
     align-items: flex-end;
     min-height: var(--input-viewport-height, 100dvh);
@@ -4263,8 +4272,19 @@ body.modal-open .month-grid {
     background: var(--surface);
   }
 
-  #appointment-modal .appt-lotus-sheet {
+  #appointment-modal .appt-lotus-sheet,
+  #profile-modal .profile-sheet {
     padding-bottom: 0;
+  }
+
+  #profile-modal .modal-actions {
+    padding: 8px 0 calc(8px + env(safe-area-inset-bottom));
+    margin-top: 2px;
+  }
+
+  #profile-modal .modal-actions > .btn {
+    min-height: 42px;
+    padding: 8px 12px;
   }
 
   #appointment-modal .appt-lotus-actions {
@@ -4279,6 +4299,7 @@ body.modal-open .month-grid {
     padding: 8px 12px;
   }
 
+  .keyboard-open #profile-modal .modal-actions,
   .keyboard-open #appointment-modal .appt-lotus-actions,
   .keyboard-open #detail-modal .modal-actions {
     position: static;
