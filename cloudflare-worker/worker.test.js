@@ -124,6 +124,28 @@ test('new appointment resolves actor and current active recipients from Firestor
   assert.equal(pushes[0].idempotency_key, pushes[1].idempotency_key);
   assert.match(pushes[0].idempotency_key, /^[a-f0-9-]{36}$/);
 });
+test('new and cancelled appointment notifications exclude the acting user and succeed silently when alone', async t => {
+  const pushes = setup(t, {
+    subcollectionMembers: {
+      G1: [
+        { name: 'projects/test/databases/(default)/documents/groups/G1/members/u1', fields: { active: bool(true) } },
+        { name: 'projects/test/databases/(default)/documents/groups/G1/members/G1-member', fields: { active: bool(true) } }
+      ]
+    },
+    appointment: { ...appointment, status: str('cancelled'), cancelledBy: str('u1'), cancelledAt: fresh() }
+  });
+  assert.equal((await worker.fetch(request('/notify-cancelled'), env)).status, 200);
+  assert.deepEqual(pushes[0].include_aliases.external_id, ['G1-member']);
+
+  const soloPushes = setup(t, {
+    subcollectionMembers: {
+      G1: [{ name: 'projects/test/databases/(default)/documents/groups/G1/members/u1', fields: { active: bool(true) } }]
+    },
+    legacyUsers: []
+  });
+  assert.equal((await worker.fetch(request('/notify-new'), env)).status, 200);
+  assert.equal(soloPushes.length, 0);
+});
 test('cancellation requires the actual cancelling actor and a cancelled document', async t => {
   const pushes = setup(t, { appointment: { ...appointment, status: str('cancelled'), cancelledBy: str('u1'), cancelledAt: fresh() } });
   assert.equal((await worker.fetch(request('/notify-cancelled'), env)).status, 200);
@@ -294,6 +316,8 @@ test('multi-group user sends and receives push notifications for secondary membe
   };
   const pushes = setup(t, {
     user: multiUser,
+    groups: [doc('groups/G1', { name: str('Makeup'), active: bool(true) }), doc('groups/G2', { name: str('Nhom Tiec'), active: bool(true) })],
+    appointments: [doc('appointments/ahead-g2', { ...appointment, groupId: str('G2') })],
     subcollectionMembers: {
       G2: [
         { name: 'projects/test/databases/(default)/documents/groups/G2/members/u1', fields: { active: bool(true) } },
@@ -304,9 +328,13 @@ test('multi-group user sends and receives push notifications for secondary membe
   });
   const res = await worker.fetch(request('/notify-new', { appointmentId: 'a2' }), env);
   assert.equal(res.status, 200);
-  assert.deepEqual(pushes[0].include_aliases.external_id, ['G2-member', 'u1', 'u3']);
+  assert.deepEqual(pushes[0].include_aliases.external_id, ['G2-member', 'u3']);
   assert.match(pushes[0].headings.vi, /^\[Nhom Tiec\]/);
   assert.equal(pushes[0].url, 'https://app.example/?group=G2');
+  // Secondary member u1 still receives scheduled reminders for G2
+  await sendMorningNotifications(env, 'admin-token', Date.parse('2026-12-13T23:00:00Z'));
+  assert.deepEqual(pushes[1].include_aliases.external_id, ['G2-member', 'u1', 'u3']);
+  assert.match(pushes[1].headings.vi, /^\[Nhom Tiec\]/);
   // Member role in G2 cannot add/announce another member in G2 even though leader in G1
   const resJoinedOther = await worker.fetch(request('/notify-joined', { memberId: 'u2', groupId: 'G2' }), env);
   assert.equal(resJoinedOther.status, 403);

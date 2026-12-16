@@ -467,7 +467,10 @@ async function notifyEvent(env, token, uid, path, body) {
     message = actor + (cancelled ? ' đã hủy lịch' : ' vừa đặt lịch') + ' cho ' + text(appt, 'customerName').slice(0, 100)
       + ' · ' + displayDate(text(appt, 'date')) + ' · ' + text(appt, 'startTime') + '–' + text(appt, 'endTime');
   }
-  await sendPush(env, await groupRecipients(env, token, groupId), key, title, message, groupId);
+  const recipients = isApptEvent
+    ? (await groupRecipients(env, token, groupId)).filter(id => id !== uid)
+    : await groupRecipients(env, token, groupId);
+  await sendPush(env, recipients, key, title, message, groupId);
   return { ok: true };
 }
 
