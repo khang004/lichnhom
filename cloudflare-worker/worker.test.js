@@ -26,10 +26,13 @@ function setup(t, options = {}) {
   const commits = [];
   const commitAuths = [];
   const queryAuths = [];
+  const fetchUrls = [];
   pushes.commits = commits;
   pushes.commitAuths = commitAuths;
   pushes.queryAuths = queryAuths;
+  pushes.fetchUrls = fetchUrls;
   t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    fetchUrls.push(String(url));
     const body = init.body ? JSON.parse(init.body) : {};
     if (String(url).includes('accounts:lookup')) return Response.json({ users: [{ localId: 'u1' }] });
     if (String(url).endsWith('/users/u1')) return Response.json({ fields: options.user || user });
@@ -61,6 +64,14 @@ function setup(t, options = {}) {
     if (String(url).endsWith(':runQuery')) {
       const collection = body.structuredQuery.from[0].collectionId;
       queryAuths.push({ collection, op: body.structuredQuery.where?.fieldFilter?.op || '', auth: init.headers?.Authorization || '' });
+      if (collection === 'members' && body.structuredQuery.from[0].allDescendants) {
+        if (options.allMembers) return Response.json(options.allMembers);
+        const rows = [];
+        for (const docs of Object.values(options.subcollectionMembers || {})) {
+          for (const d of docs) rows.push({ document: d });
+        }
+        return Response.json(rows);
+      }
       if (collection === 'users') {
         if (body.structuredQuery.where?.fieldFilter?.op === 'ARRAY_CONTAINS') {
           return Response.json(options.multiUsers || []);
@@ -68,12 +79,23 @@ function setup(t, options = {}) {
         if (options.legacyUsers) {
           return Response.json(options.legacyUsers);
         }
+        if (!body.structuredQuery.where) {
+          if (options.allUsers) return Response.json(options.allUsers);
+          const groupDocs = options.groups || [doc('groups/G1', { name: str('Makeup'), active: bool(true) })];
+          const rows = [];
+          for (const g of groupDocs) {
+            const gid = g.document.name.split('/').pop();
+            rows.push(doc('users/' + gid + '-member', { groupId: str(gid), active: bool(true) }));
+          }
+          rows.push(doc('users/disabled', { groupId: str('G1'), active: bool(false) }));
+          return Response.json(rows);
+        }
         const group = body.structuredQuery.where.fieldFilter.value.stringValue;
         return Response.json([doc('users/' + group + '-member', { active: bool(true) }), doc('users/disabled', { active: bool(false) })]);
       }
       if (collection === 'groups') return Response.json(options.groups || [doc('groups/G1', { name: str('Makeup'), active: bool(true) })]);
       if (collection === 'appointments') {
-        assert.deepEqual(body.structuredQuery.where.fieldFilter.value.arrayValue.values.map(v => v.stringValue), ['2026-12-14', '2026-12-16']);
+        assert.equal(body.structuredQuery.where.fieldFilter.value.stringValue, '2026-12-16');
         return Response.json(options.appointments || []);
       }
     }
@@ -179,39 +201,44 @@ test('a rejected OneSignal API key is identified without exposing its value', as
   assert.match(message, /OneSignal từ chối API key/);
   assert.doesNotMatch(message, /secret/);
 });
-test('6h digest and two-day reminders are isolated per group; cancelled appointments excluded', async t => {
+test('two-day reminders are isolated per group, skip daily 6h digest, and exclude cancelled appointments', async t => {
   const pushes = setup(t, {
     groups: [doc('groups/G1', { active: bool(true) }), doc('groups/G2', { active: bool(true) }), doc('groups/G3', { active: bool(false) })],
     appointments: [
-      doc('appointments/today', { ...appointment, date: str('2026-12-14') }),
       doc('appointments/ahead', appointment),
       doc('appointments/cancelled', { ...appointment, status: str('cancelled') }),
-      doc('appointments/other', { ...appointment, groupId: str('G2'), date: str('2026-12-14'), customerName: str('Khách B') })
+      doc('appointments/ahead-g2', { ...appointment, groupId: str('G2'), customerName: str('Khách B') }),
+      doc('appointments/ahead-g3', { ...appointment, groupId: str('G3'), customerName: str('Khách C') })
     ]
   });
   const time = Date.parse('2026-12-13T23:00:00Z');
   await sendMorningNotifications(env, 'admin-token', time);
-  assert.equal(pushes.length, 3);
-  assert.match(pushes[0].contents.vi, /1 lịch hôm nay/);
-  assert.match(pushes[1].headings.vi, /trước 2 ngày/);
-  assert.deepEqual(pushes[1].include_aliases.external_id, ['G1-member']);
-  assert.deepEqual(pushes[2].include_aliases.external_id, ['G2-member']);
-  assert.doesNotMatch(pushes[2].contents.vi, /Khách A/);
+  assert.equal(pushes.length, 2);
+  assert.match(pushes[0].headings.vi, /trước 2 ngày/);
+  assert.deepEqual(pushes[0].include_aliases.external_id, ['G1-member']);
+  assert.match(pushes[0].contents.vi, /Khách A/);
+  assert.deepEqual(pushes[1].include_aliases.external_id, ['G2-member']);
+  assert.match(pushes[1].contents.vi, /Khách B/);
   await sendMorningNotifications(env, 'admin-token', time);
-  assert.deepEqual(pushes.slice(0, 3).map(p => p.idempotency_key), pushes.slice(3).map(p => p.idempotency_key));
-  assert.notEqual(pushes[0].idempotency_key, pushes[1].idempotency_key);
+  assert.deepEqual(pushes.slice(0, 2).map(p => p.idempotency_key), pushes.slice(2).map(p => p.idempotency_key));
 });
-test('daily digest is still sent when a group has no appointments', async t => {
+test('no push is sent when there are no active appointments two days ahead', async t => {
   const pushes = setup(t);
   await sendMorningNotifications(env, 'admin-token', Date.parse('2026-12-13T23:00:00Z'));
-  assert.equal(pushes.length, 1);
-  assert.match(pushes[0].contents.vi, /chưa có lịch hôm nay/);
+  assert.equal(pushes.length, 0);
+  assert.equal(pushes.fetchUrls.length, 1);
 });
-test('a failed push does not prevent attempting other groups or the two-day reminders', async t => {
-  const pushes = setup(t, { pushFailure: true, appointments: [doc('appointments/ahead', appointment)],
-    groups: [doc('groups/G1', {}), doc('groups/G2', {})] });
+test('a failed push does not prevent attempting other groups or other two-day reminders', async t => {
+  const pushes = setup(t, {
+    pushFailure: true,
+    appointments: [
+      doc('appointments/ahead', appointment),
+      doc('appointments/ahead-g2', { ...appointment, groupId: str('G2'), customerName: str('Khách B') })
+    ],
+    groups: [doc('groups/G1', {}), doc('groups/G2', {})]
+  });
   await assert.rejects(sendMorningNotifications(env, 'admin-token', Date.parse('2026-12-13T23:00:00Z')), /chưa gửi được/);
-  assert.equal(pushes.length, 3);
+  assert.equal(pushes.length, 2);
 });
 test('cron requires service account credentials and propagates setup failure', async () => {
   let pending;
@@ -220,7 +247,7 @@ test('cron requires service account credentials and propagates setup failure', a
 });
 
 test('cron signs a valid service-account JWT and uses the access token for Firestore', async t => {
-  const pushes = setup(t);
+  const pushes = setup(t, { appointments: [doc('appointments/ahead', appointment)] });
   const firestoreFetch = globalThis.fetch;
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const account = { project_id: 'test', client_email: 'cron@test.iam.gserviceaccount.com',
@@ -558,4 +585,159 @@ test('stale member doc whose user is no longer in group only emits delete write 
   const writes = pushes.commits[0].writes;
   assert.ok(writes.some(w => w.delete?.endsWith('/groups/G1/members/stale-u')));
   assert.equal(writes.some(w => w.update?.name?.endsWith('/users/stale-u')), false);
+});
+
+test('self-join still sends confirmation to joining user when push to other members fails and returns pushWarning', async t => {
+  const pushes = setup(t, {
+    subcollectionMembers: {
+      G1: [{ name: 'projects/test/databases/(default)/documents/groups/G1/members/u1', fields: { active: bool(true) } }]
+    }
+  });
+  const baseFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (String(url).includes('api.onesignal.com')) {
+      const payload = JSON.parse(init.body);
+      pushes.push(payload);
+      if (payload.include_aliases.external_id.includes('G1-member')) {
+        return Response.json({ errors: ['Other devices unavailable'] }, { status: 500 });
+      }
+      return Response.json({ id: 'self-push-id' });
+    }
+    return baseFetch(url, init);
+  });
+
+  const res = await worker.fetch(request('/notify-joined', {}), env);
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.ok, true);
+  assert.match(body.pushWarning, /OneSignal/);
+  assert.equal(pushes.length, 2);
+  assert.deepEqual(pushes[1].include_aliases.external_id, ['u1']);
+  assert.match(pushes[1].contents.vi, /Bạn đã tham gia nhóm Makeup/);
+});
+
+test('sendMorningNotifications batches Firestore reads and exits early when no active ahead appointments exist', async t => {
+  // 10 active groups each with 1 ahead appointment + 2 inactive groups -> 4 Firestore queries + 10 pushes = 14 subrequests total
+  const groups = [
+    ...Array.from({ length: 10 }, (_, i) => doc(`groups/G${i + 1}`, { name: str(`Nhom ${i + 1}`), active: bool(true) })),
+    doc('groups/I1', { name: str('Off 1'), active: bool(false) }),
+    doc('groups/I2', { name: str('Off 2'), active: bool(false) })
+  ];
+  const appointments = Array.from({ length: 10 }, (_, i) => doc(`appointments/a-${i + 1}`, { ...appointment, groupId: str(`G${i + 1}`) }));
+  const pushes = setup(t, { groups, appointments });
+  await sendMorningNotifications(env, 'admin-token', Date.parse('2026-12-13T23:00:00Z'));
+  assert.equal(pushes.length, 10);
+  assert.equal(pushes.fetchUrls.length, 14);
+  assert.equal(pushes.fetchUrls.filter(u => u.includes('firestore.googleapis.com')).length, 4);
+
+  // Only cancelled appointments -> skips groups/members/users and OneSignal completely (1 Firestore query total)
+  const emptyPushes = setup(t, {
+    groups: [doc('groups/G1', { active: bool(true) })],
+    appointments: [doc('appointments/cancelled', { ...appointment, status: str('cancelled') })]
+  });
+  await sendMorningNotifications(env, 'admin-token', Date.parse('2026-12-13T23:00:00Z'));
+  assert.equal(emptyPushes.length, 0);
+  assert.equal(emptyPushes.fetchUrls.length, 1);
+});
+
+test('listGroupMemberDocs follows nextPageToken across multiple pages', async t => {
+  const pushes = setup(t, { legacyUsers: [] });
+  const baseFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (String(url).includes('/members?pageSize=')) {
+      if (String(url).includes('pageToken=p2')) {
+        return Response.json({
+          documents: [{ name: 'projects/test/databases/(default)/documents/groups/G1/members/m2', fields: { active: bool(true) } }]
+        });
+      }
+      return Response.json({
+        documents: [{ name: 'projects/test/databases/(default)/documents/groups/G1/members/m1', fields: { active: bool(true) } }],
+        nextPageToken: 'p2'
+      });
+    }
+    return baseFetch(url, init);
+  });
+
+  const res = await worker.fetch(request('/notify-new'), env);
+  assert.equal(res.status, 200);
+  assert.deepEqual(pushes[0].include_aliases.external_id, ['m1', 'm2']);
+});
+
+test('resume /disband-group without service account refuses ok when members cannot be read and detaches others when readable', async t => {
+  const leaderUser = {
+    ...user,
+    role: str('leader'),
+    groupIds: { arrayValue: { values: [str('G1')] } },
+    memberships: { mapValue: { fields: { G1: { mapValue: { fields: { groupName: str('Makeup'), role: str('leader') } } } } } }
+  };
+
+  // Case 1: userToken gets 403 listing remaining members -> must fail clearly, not return ok
+  const blockedPushes = setup(t, { disbanded: true, createdBy: 'u1', user: leaderUser });
+  const blockedBaseFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (String(url).includes('/members?pageSize=')) {
+      return Response.json({ error: { message: 'Missing or insufficient permissions.' } }, { status: 403 });
+    }
+    return blockedBaseFetch(url, init);
+  });
+  const blockedRes = await worker.fetch(request('/disband-group', { groupId: 'G1' }), env);
+  const blockedBody = await blockedRes.json();
+  assert.equal(blockedRes.status, 503);
+  assert.notEqual(blockedBody.ok, true);
+  assert.match(blockedBody.error, /FIREBASE_SERVICE_ACCOUNT/);
+  assert.equal(blockedPushes.commits.length, 0);
+  assert.equal(blockedPushes.length, 0);
+
+  // Case 2: userToken CAN read remaining member m2 -> detaches m2 before u1
+  const readablePushes = setup(t, {
+    disbanded: true,
+    createdBy: 'u1',
+    user: leaderUser,
+    legacyUsers: [],
+    subcollectionMembers: {
+      G1: [
+        { name: 'projects/test/databases/(default)/documents/groups/G1/members/m2', fields: { active: bool(true) } },
+        { name: 'projects/test/databases/(default)/documents/groups/G1/members/u1', fields: { active: bool(true) } }
+      ]
+    }
+  });
+  const readableBaseFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+    if (String(url).endsWith('/users/m2')) {
+      return Response.json({ fields: { ...user, name: str('Lan') } });
+    }
+    return readableBaseFetch(url, init);
+  });
+  const readableRes = await worker.fetch(request('/disband-group', { groupId: 'G1' }), env);
+  const readableBody = await readableRes.json();
+  assert.equal(readableRes.status, 200);
+  assert.equal(readableBody.ok, true);
+  assert.equal(readableBody.detachedCount, 2);
+  assert.equal(readablePushes.commits.length, 2);
+  assert.ok(readablePushes.commits[0].writes.some(w => w.delete?.endsWith('/members/m2')));
+  assert.ok(readablePushes.commits[1].writes.some(w => w.delete?.endsWith('/members/u1')));
+});
+
+test('documentData maps 401/403 to 403, keeps 404, and maps 429/5xx to 502 with retry guidance', async t => {
+  const cases = [
+    { firestoreStatus: 401, expectedStatus: 403, pattern: /Không có quyền/ },
+    { firestoreStatus: 403, expectedStatus: 403, pattern: /Không có quyền/ },
+    { firestoreStatus: 404, expectedStatus: 404, pattern: /Không tìm thấy/ },
+    { firestoreStatus: 429, expectedStatus: 502, pattern: /thử lại sau/ },
+    { firestoreStatus: 503, expectedStatus: 502, pattern: /thử lại sau/ }
+  ];
+  for (const c of cases) {
+    setup(t);
+    const baseFetch = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', async (url, init = {}) => {
+      if (String(url).endsWith('/appointments/a1')) {
+        return new Response('err', { status: c.firestoreStatus });
+      }
+      return baseFetch(url, init);
+    });
+    const res = await worker.fetch(request('/notify-new'), env);
+    const body = await res.json();
+    assert.equal(res.status, c.expectedStatus);
+    assert.match(body.error, c.pattern);
+  }
 });

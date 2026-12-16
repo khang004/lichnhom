@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#b82e64" />
-  <meta name="app-version" content="makeup-calendar-6aae199a" />
+  <meta name="app-version" content="makeup-calendar-aea1cd1b" />
   <meta name="description" content="Ứng dụng đặt và quản lý lịch làm việc theo thời gian thực cho nhóm" />
   <meta property="og:title" content="Lịch Nhóm" />
   <meta property="og:description" content="Ứng dụng đặt và quản lý lịch làm việc theo thời gian thực cho nhóm" />
@@ -22,7 +22,7 @@
   <script>
     try {
       var t = localStorage.getItem('makeup_theme');
-      if (t === 'light' || t === 'dark' || t === 'lotus' || t === 'earth') {
+      if (t === 'light' || t === 'dark' || t === 'lotus' || t === 'earth' || t === 'blue' || t === 'indigo' || t === 'teal' || t === 'forest' || t === 'orange' || t === 'slate') {
         document.documentElement.setAttribute('data-theme', t);
       } else {
         document.documentElement.setAttribute('data-theme', 'lotus');
@@ -828,21 +828,45 @@
         <div class="settings-section">
           <div class="settings-section-title">Giao diện (Theme)</div>
           <div id="theme-options-grid" class="theme-options-grid" role="radiogroup" aria-label="Chọn giao diện">
-            <button type="button" class="theme-option-btn" data-theme-choice="light">
-              <span class="theme-swatch" style="background:linear-gradient(135deg,#fff8fa,#be185d);"></span>
+            <button type="button" class="theme-option-btn" role="radio" aria-checked="false" data-theme-choice="light">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#ffffff,#e2e8f0);"></span>
               <span>Sáng</span>
             </button>
-            <button type="button" class="theme-option-btn" data-theme-choice="dark">
+            <button type="button" class="theme-option-btn" role="radio" aria-checked="false" data-theme-choice="dark">
               <span class="theme-swatch" style="background:linear-gradient(135deg,#0f172a,#334155);"></span>
               <span>Tối</span>
             </button>
-            <button type="button" class="theme-option-btn" data-theme-choice="lotus">
+            <button type="button" class="theme-option-btn" role="radio" aria-checked="true" data-theme-choice="lotus">
               <span class="theme-swatch" style="background:linear-gradient(135deg,#f8dbe4,#b82e64);"></span>
               <span>Hồng nhạt sen</span>
             </button>
-            <button type="button" class="theme-option-btn" data-theme-choice="earth">
-              <span class="theme-swatch" style="background:linear-gradient(135deg,#f3ebe1,#8b5a2b);"></span>
+            <button type="button" class="theme-option-btn" role="radio" aria-checked="false" data-theme-choice="earth">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#f3ebe1,#805125);"></span>
               <span>Nâu đất nhạt</span>
+            </button>
+            <button type="button" class="theme-option-btn" role="radio" aria-checked="false" data-theme-choice="blue">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#e8eefb,#1d4ed8);"></span>
+              <span>Xanh công sở</span>
+            </button>
+            <button type="button" class="theme-option-btn" role="radio" aria-checked="false" data-theme-choice="indigo">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#efeafd,#5b21b6);"></span>
+              <span>Chàm tập trung</span>
+            </button>
+            <button type="button" class="theme-option-btn" role="radio" aria-checked="false" data-theme-choice="teal">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#ddf0ec,#0f665e);"></span>
+              <span>Xanh ngọc</span>
+            </button>
+            <button type="button" class="theme-option-btn" role="radio" aria-checked="false" data-theme-choice="forest">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#e4f1e6,#166534);"></span>
+              <span>Xanh rừng</span>
+            </button>
+            <button type="button" class="theme-option-btn" role="radio" aria-checked="false" data-theme-choice="orange">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#fde9dc,#a8431f);"></span>
+              <span>Cam năng động</span>
+            </button>
+            <button type="button" class="theme-option-btn" role="radio" aria-checked="false" data-theme-choice="slate">
+              <span class="theme-swatch" style="background:linear-gradient(135deg,#e9ecf0,#334155);"></span>
+              <span>Xám than</span>
             </button>
           </div>
         </div>

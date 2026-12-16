@@ -279,7 +279,8 @@ export function renderGroupSwitcherModal(user, selectedScopeId, onSelect, groupM
   if (!listEl) return;
   listEl.innerHTML = '';
 
-  const groups = Array.isArray(user?.groups) ? user.groups : [];
+  const rawGroups = Array.isArray(user?.groups) ? user.groups : [];
+  const groups = [...new Map(rawGroups.filter((g) => g?.groupId).map((g) => [g.groupId, g])).values()];
   if (groups.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';

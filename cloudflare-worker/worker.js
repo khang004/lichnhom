@@ -10,7 +10,18 @@ function firestoreUrl(env) {
 }
 async function documentData(env, token, path) {
   const response = await fetch(firestoreUrl(env) + '/' + path, { headers: { Authorization: 'Bearer ' + token } });
-  if (!response.ok) throw Object.assign(new Error('Không có quyền đọc dữ liệu.'), { status: response.status === 404 ? 404 : 403 });
+  if (!response.ok) {
+    if (response.status === 404) {
+      throw Object.assign(new Error('Không tìm thấy dữ liệu.'), { status: 404 });
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw Object.assign(new Error('Không có quyền đọc dữ liệu.'), { status: 403 });
+    }
+    throw Object.assign(
+      new Error('Dịch vụ dữ liệu tạm thời bận hoặc gặp sự cố (HTTP ' + response.status + '). Vui lòng thử lại sau.'),
+      { status: 502 }
+    );
+  }
   return (await response.json()).fields || {};
 }
 async function optionalDocumentData(env, token, path) {
@@ -65,6 +76,21 @@ async function queryDocuments(env, token, collectionId, where) {
     id: row.document.name.split('/').pop(), fields: row.document.fields || {}
   }));
 }
+async function queryCollectionGroup(env, token, collectionId, where) {
+  const response = await fetch(firestoreUrl(env) + ':runQuery', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ structuredQuery: { from: [{ collectionId, allDescendants: true }], ...(where ? { where } : {}) } })
+  });
+  if (!response.ok) throw Object.assign(new Error('Không đọc được danh sách ' + collectionId + ' từ Firebase (HTTP ' + response.status + ').'), { status: 502 });
+  return (await response.json()).filter(row => row.document).map(row => {
+    const parts = row.document.name.split('/');
+    return {
+      id: parts[parts.length - 1],
+      parentId: parts.length >= 3 ? parts[parts.length - 3] : '',
+      fields: row.document.fields || {}
+    };
+  });
+}
 function equal(fieldPath, value) {
   return { fieldFilter: { field: { fieldPath }, op: 'EQUAL', value: { stringValue: value } } };
 }
@@ -72,15 +98,28 @@ function arrayContains(fieldPath, value) {
   return { fieldFilter: { field: { fieldPath }, op: 'ARRAY_CONTAINS', value: { stringValue: value } } };
 }
 async function listGroupMemberDocs(env, token, groupId) {
-  const url = firestoreUrl(env) + '/groups/' + encodeURIComponent(groupId) + '/members?pageSize=1000';
-  const response = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
-  if (response.status === 404) return [];
-  if (!response.ok) throw Object.assign(new Error('Không đọc được thành viên nhóm (HTTP ' + response.status + ').'), { status: 502 });
-  const data = await response.json();
-  return (data.documents || []).map(docItem => ({
-    id: docItem.name.split('/').pop(),
-    fields: docItem.fields || {}
-  }));
+  const baseUrl = firestoreUrl(env) + '/groups/' + encodeURIComponent(groupId) + '/members?pageSize=1000';
+  const docs = [];
+  let pageToken = '';
+  const seenTokens = new Set();
+  do {
+    const url = pageToken ? baseUrl + '&pageToken=' + encodeURIComponent(pageToken) : baseUrl;
+    const response = await fetch(url, { headers: { Authorization: 'Bearer ' + token } });
+    if (response.status === 404) break;
+    if (!response.ok) throw Object.assign(new Error('Không đọc được thành viên nhóm (HTTP ' + response.status + ').'), { status: 502 });
+    const data = await response.json();
+    for (const docItem of data.documents || []) {
+      docs.push({
+        id: docItem.name.split('/').pop(),
+        fields: docItem.fields || {}
+      });
+    }
+    const nextToken = typeof data.nextPageToken === 'string' ? data.nextPageToken : '';
+    if (!nextToken || seenTokens.has(nextToken)) break;
+    seenTokens.add(nextToken);
+    pageToken = nextToken;
+  } while (pageToken);
+  return docs;
 }
 function userInGroup(fields, groupId) {
   if (text(fields, 'groupId') === groupId) return true;
@@ -100,20 +139,25 @@ function userJoinedAtInGroup(fields, groupId) {
   if (entry?.joinedAt?.timestampValue) return entry.joinedAt.timestampValue;
   return text(fields, 'groupId') === groupId ? (fields.groupJoinedAt?.timestampValue || '') : '';
 }
-async function groupRecipients(env, token, groupId) {
+function recipientsFromDocs(memberDocs, legacyMembers) {
   const activeUids = new Set();
   const blockedUids = new Set();
-  const memberDocs = await listGroupMemberDocs(env, token, groupId);
   for (const m of memberDocs) {
     if (m.fields.active?.booleanValue === false) blockedUids.add(m.id);
     else activeUids.add(m.id);
   }
-  const legacyMembers = await queryDocuments(env, token, 'users', equal('groupId', groupId));
   for (const member of legacyMembers) {
     if (member.fields.active?.booleanValue === false) blockedUids.add(member.id);
     else if (!blockedUids.has(member.id)) activeUids.add(member.id);
   }
   return [...activeUids].filter(id => !blockedUids.has(id)).sort();
+}
+async function groupRecipients(env, token, groupId) {
+  const [memberDocs, legacyMembers] = await Promise.all([
+    listGroupMemberDocs(env, token, groupId),
+    queryDocuments(env, token, 'users', equal('groupId', groupId))
+  ]);
+  return recipientsFromDocs(memberDocs, legacyMembers);
 }
 async function idempotencyKey(value) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
@@ -262,18 +306,25 @@ async function handleServerGroupAction(env, userToken, uid, path, body) {
     currentDocument: { exists: true }
   };
 
-  let recipients = [];
   let memberDocs = [];
   let legacyUsers = [];
   let multiUsers = [];
-  if (!isAlreadyInactive || adminToken) {
-    [recipients, memberDocs, legacyUsers, multiUsers] = await Promise.all([
-      groupRecipients(env, readToken, groupId).then(ids => ids.filter(id => id !== uid)),
+  try {
+    [memberDocs, legacyUsers, multiUsers] = await Promise.all([
       listGroupMemberDocs(env, readToken, groupId),
       queryDocuments(env, readToken, 'users', equal('groupId', groupId)),
       adminToken ? queryDocuments(env, adminToken, 'users', arrayContains('groupIds', groupId)) : Promise.resolve([])
     ]);
+  } catch (err) {
+    if (isAlreadyInactive && !adminToken) {
+      return {
+        error: 'Nhóm đã ngừng hoạt động nhưng chưa thể kiểm tra và gỡ hết thành viên còn lại (cần cấu hình FIREBASE_SERVICE_ACCOUNT có quyền đọc).',
+        status: 503
+      };
+    }
+    throw err;
   }
+  const recipients = recipientsFromDocs(memberDocs, legacyUsers).filter(id => id !== uid);
 
   const prefetchedUsers = new Map();
   const uidSet = new Set();
@@ -390,11 +441,17 @@ async function notifyEvent(env, token, uid, path, body) {
     if (targetUid === uid) {
       const allRecipients = await groupRecipients(env, token, groupId);
       const others = allRecipients.filter(id => id !== uid);
-      if (others.length) await sendPush(env, others, key, title, message, groupId);
-      if (allRecipients.includes(uid)) {
-        await sendPush(env, [uid], key + ':self', `[${groupName}] Đã tham gia nhóm`, `Bạn đã tham gia nhóm ${groupName}.`, groupId);
+      const warnings = [];
+      if (others.length) {
+        const wOthers = await sendPushBestEffort(env, others, key, title, message, groupId);
+        if (wOthers) warnings.push(wOthers);
       }
-      return { ok: true };
+      if (allRecipients.includes(uid)) {
+        const wSelf = await sendPushBestEffort(env, [uid], key + ':self', `[${groupName}] Đã tham gia nhóm`, `Bạn đã tham gia nhóm ${groupName}.`, groupId);
+        if (wSelf) warnings.push(wSelf);
+      }
+      const pushWarning = [...new Set(warnings)].join(' ');
+      return pushWarning ? { ok: true, pushWarning } : { ok: true };
     }
   } else if (path === '/notify-left' || path === '/notify-disbanded') {
     return { error: 'Vui lòng cập nhật ứng dụng; thao tác rời/giải tán nhóm được xử lý và gửi thông báo sau khi máy chủ xác nhận.', status: 410 };
@@ -443,29 +500,46 @@ export function datesForMorning(scheduledTime) {
   return { today, ahead };
 }
 export async function sendMorningNotifications(env, token, scheduledTime) {
-  const { today, ahead } = datesForMorning(scheduledTime);
-  const appointments = await queryDocuments(env, token, 'appointments', {
-    fieldFilter: { field: { fieldPath: 'date' }, op: 'IN', value: { arrayValue: { values: [{ stringValue: today }, { stringValue: ahead }] } } }
-  });
-  const groups = await queryDocuments(env, token, 'groups');
+  const { ahead } = datesForMorning(scheduledTime);
+  const appointments = await queryDocuments(env, token, 'appointments', equal('date', ahead));
+  const activeAhead = appointments.filter(a => text(a.fields, 'status') === 'active');
+  if (!activeAhead.length) return;
+
+  const [groups, allMemberDocs, allUsers] = await Promise.all([
+    queryDocuments(env, token, 'groups'),
+    queryCollectionGroup(env, token, 'members'),
+    queryDocuments(env, token, 'users')
+  ]);
+  const membersByGroup = new Map();
+  for (const m of allMemberDocs) {
+    if (!m.parentId) continue;
+    if (!membersByGroup.has(m.parentId)) membersByGroup.set(m.parentId, []);
+    membersByGroup.get(m.parentId).push(m);
+  }
+  const legacyByGroup = new Map();
+  for (const u of allUsers) {
+    const gid = text(u.fields, 'groupId');
+    if (!gid) continue;
+    if (!legacyByGroup.has(gid)) legacyByGroup.set(gid, []);
+    legacyByGroup.get(gid).push(u);
+  }
+
   const failures = [];
   for (const group of groups) {
     if (group.fields.active?.booleanValue === false) continue;
-    try {
-      const recipients = await groupRecipients(env, token, group.id);
-      if (!recipients.length) continue;
-      const active = appointments.filter(a => text(a.fields, 'groupId') === group.id && text(a.fields, 'status') === 'active')
-        .sort((a, b) => text(a.fields, 'startTime').localeCompare(text(b.fields, 'startTime')) || a.id.localeCompare(b.id));
-      const current = active.filter(a => text(a.fields, 'date') === today);
-      const groupName = text(group.fields, 'name', 'Nhóm').slice(0, 100);
-      const summary = current.length ? groupName + ' có ' + current.length + ' lịch hôm nay. '
-        + current.slice(0, 3).map(a => text(a.fields, 'startTime') + ' · ' + text(a.fields, 'customerName').slice(0, 60)).join('; ')
-        : groupName + ' chưa có lịch hôm nay.';
+    const groupAppts = activeAhead
+      .filter(a => text(a.fields, 'groupId') === group.id)
+      .sort((a, b) => text(a.fields, 'startTime').localeCompare(text(b.fields, 'startTime')) || a.id.localeCompare(b.id));
+    if (!groupAppts.length) continue;
 
-      try {
-        await sendPush(env, recipients, 'morning:' + group.id + ':' + today, `[${groupName}] Lịch hôm nay · ` + displayDate(today), summary, group.id);
-      } catch { failures.push(group.id + ':morning'); }
-      for (const a of active.filter(a => text(a.fields, 'date') === ahead)) {
+    try {
+      const recipients = recipientsFromDocs(
+        membersByGroup.get(group.id) || [],
+        legacyByGroup.get(group.id) || []
+      );
+      if (!recipients.length) continue;
+      const groupName = text(group.fields, 'name', 'Nhóm').slice(0, 100);
+      for (const a of groupAppts) {
         try {
           await sendPush(env, recipients, 'two-days:' + a.id + ':' + ahead, `[${groupName}] Nhắc lịch trước 2 ngày`,
             displayDate(ahead) + ' · ' + text(a.fields, 'startTime') + '–' + text(a.fields, 'endTime')

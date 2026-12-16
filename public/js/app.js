@@ -1666,19 +1666,27 @@ function bindEvents() {
     }
   });
 
-  // Giao diện 4 Theme: Sáng / Tối / Hồng nhạt sen / Nâu đất nhạt
-  const VALID_THEMES = ['light', 'dark', 'lotus', 'earth'];
+  // Giao diện Theme: Sáng / Tối / Hồng nhạt sen / Nâu đất nhạt + 6 theme mới
+  const VALID_THEMES = ['light', 'dark', 'lotus', 'earth', 'blue', 'indigo', 'teal', 'forest', 'orange', 'slate'];
   const THEME_META_COLORS = {
     light: '#be185d',
     dark: '#0f172a',
     lotus: '#b82e64',
-    earth: '#8b5a2b'
+    earth: '#805125',
+    blue: '#1d4ed8',
+    indigo: '#5b21b6',
+    teal: '#0f665e',
+    forest: '#166534',
+    orange: '#a8431f',
+    slate: '#334155'
   };
   const applyTheme = (theme) => {
     const clean = VALID_THEMES.includes(theme) ? theme : 'lotus';
     document.documentElement.setAttribute('data-theme', clean);
     document.querySelectorAll('[data-theme-choice]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.themeChoice === clean);
+      const selected = btn.dataset.themeChoice === clean;
+      btn.classList.toggle('active', selected);
+      btn.setAttribute('aria-checked', String(selected));
     });
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) metaTheme.setAttribute('content', THEME_META_COLORS[clean] || '#b82e64');
@@ -3483,17 +3491,24 @@ function bindEvents() {
       }
       if (setupGroupMode === 'create') {
         const createdEntry = { groupId: info.groupId, groupName: info.groupName, role: 'leader' };
-        const nextGroups = [...(state.currentUser.groups || []), createdEntry];
+        const existingGroups = Array.isArray(state.currentUser.groups) ? state.currentUser.groups : [];
+        const hasCreatedGroup = existingGroups.some((g) => g.groupId === info.groupId);
+        const nextGroups = hasCreatedGroup
+          ? existingGroups.map((g) => (g.groupId === info.groupId ? { ...g, ...createdEntry } : g))
+          : [...existingGroups, createdEntry];
+        const nextGroupIds = [...new Set(nextGroups.map((g) => g.groupId).filter(Boolean))];
         state.currentUser = {
           ...state.currentUser,
           groupId: info.groupId,
           groupName: info.groupName,
           role: 'leader',
           groups: nextGroups,
-          groupIds: nextGroups.map((g) => g.groupId)
+          groupIds: nextGroupIds
         };
-        openTeamModal('qr');
-        showToast(`Đã tạo nhóm "${info.groupName}"! Hãy gửi link hoặc QR để mời thành viên.`, 'success');
+        syncGroupMetaSubscription(nextGroupIds);
+        void startRealtimeData();
+        refreshAllViews();
+        showToast(`Đã tạo nhóm "${info.groupName}"!`, 'success');
       } else {
         showToast(info.alreadyMember ? `Đã chuyển sang nhóm ${info.groupName}!` : `Bạn đã tham gia nhóm ${info.groupName}!`, 'success');
       }
